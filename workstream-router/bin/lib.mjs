@@ -574,12 +574,14 @@ async function dispatchSend({ sessionId, formattedMessage, endpoint = 'auto', ap
     return await sendMessages();
   }
 
+  // In auto mode, prefer /sessions/{id}/messages (returns immediately even when the
+  // target session is busy/running) and fall back to /droid/execute if messages is gated.
   try {
-    return await sendExecute();
+    return await sendMessages();
   } catch (err) {
     if (err instanceof AuthError) throw err;
     if (err instanceof ApiError && [400, 403, 404, 405, 501].includes(err.status)) {
-      return await sendMessages();
+      return await sendExecute();
     }
     throw err;
   }
@@ -608,9 +610,9 @@ export async function sendMessage(
   const resolved = await resolveTarget(target, { apiKey, baseUrl, source }, deps);
 
   const plannedEndpoint =
-    endpoint === 'messages'
-      ? `/api/v0/sessions/${encodeURIComponent(resolved.sessionId)}/messages`
-      : '/api/v0/droid/execute';
+    endpoint === 'execute'
+      ? '/api/v0/droid/execute'
+      : `/api/v0/sessions/${encodeURIComponent(resolved.sessionId)}/messages`;
 
   // Strictly check --dry BEFORE any write HTTP call
   if (dry) {
@@ -796,15 +798,27 @@ export async function broadcastMessage(
     {
       apiKey,
       baseUrl,
-      search: all ? '' : String(match).trim(),
       source,
     },
     deps,
   );
 
-  const targets = listed.items;
+  const pattern = all ? '' : String(match).trim();
+  let targets = listed.items;
+  if (pattern) {
+    let re = null;
+    try {
+      re = new RegExp(pattern, 'i');
+    } catch {
+      re = null;
+    }
+    const lower = pattern.toLowerCase();
+    targets = listed.items.filter((w) =>
+      re ? re.test(w.title) || re.test(w.sessionId) : w.title.toLowerCase().includes(lower) || w.sessionId.toLowerCase().includes(lower),
+    );
+  }
   const plannedEndpoint =
-    endpoint === 'messages' ? '/api/v0/sessions/{sessionId}/messages' : '/api/v0/droid/execute';
+    endpoint === 'execute' ? '/api/v0/droid/execute' : '/api/v0/sessions/{sessionId}/messages';
 
   // Strictly check --dry BEFORE any write HTTP call
   if (dry) {
@@ -1053,7 +1067,8 @@ function formatSendHuman(res) {
       '',
     ].join('\n');
   }
-  return `Sent to ${targetLabel} via POST ${res.endpoint} (HTTP ${res.status}).\n`;
+  const msgId = res.response?.messageId ? ` [messageId: ${res.response.messageId}]` : '';
+  return `Sent to ${targetLabel} via POST ${res.endpoint} (HTTP ${res.status})${msgId}.\n`;
 }
 
 function formatStatusHuman(res) {

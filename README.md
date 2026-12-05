@@ -88,7 +88,7 @@ Open a new Factory workstream and paste the prompt from [`workstream-router/temp
 | Action | Primary Endpoint | Fallback |
 | --- | --- | --- |
 | `list` | `GET /api/v0/sessions/workstreams/home` | `GET /api/v0/sessions/workstreams`, then `droid space list` + `droid space session list` (on HTTP 403/404 or `--source space`) |
-| `send` / `broadcast` | `POST /api/v0/droid/execute` (`target: { kind: "session", sessionId }`) | `POST /api/v0/sessions/{sessionId}/messages` (in `--endpoint auto` mode) |
+| `send` / `broadcast` | `POST /api/v0/sessions/{sessionId}/messages` (non-blocking even when target is `running`) | `POST /api/v0/droid/execute` (`target: { kind: "session", sessionId }`) in `--endpoint auto` mode |
 | `status` | `GET /api/v0/sessions/{sessionId}` + optional `GET /api/v0/sessions/{sessionId}/messages?role=assistant&limit=5` | Gracefully reports status even if `/messages` returns HTTP 403/404 |
 | `replies` | `GET /api/v0/sessions/{sessionId}/messages?limit=<n>` | Prints `droid space session read` hint on HTTP 403/404 |
 

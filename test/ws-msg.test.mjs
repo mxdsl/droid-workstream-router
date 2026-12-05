@@ -196,14 +196,18 @@ test('send: --dry makes ZERO POST calls even when resolving by title', async () 
   assert.equal(parsed.dryRun, true);
   assert.equal(parsed.sent, false);
   assert.equal(parsed.target.sessionId, UUID_A);
-  assert.equal(parsed.endpoint, '/api/v0/droid/execute');
+  assert.equal(parsed.endpoint, `/api/v0/sessions/${UUID_A}/messages`);
   assert.equal(parsed.message, `[From workstream "Router" (${UUID_B}) | DELEGATE]\n\nRun smoke tests`);
 });
 
-test('send: primary execute endpoint and fallback to /messages on 404 in auto mode', async () => {
-  // Primary execute succeeds
+test('send: primary /messages endpoint and fallback to /droid/execute on 403/404 in auto mode, plus explicit --endpoint execute', async () => {
+  // Primary /messages succeeds immediately (even when target is busy/running)
   const primary = createFetchMock({
-    'POST /api/v0/droid/execute': mockResponse(200, { runId: 'run-1' }),
+    [`POST /api/v0/sessions/${UUID_A}/messages`]: mockResponse(200, {
+      messageId: 'msg-1',
+      status: 'pending',
+      recipientDroidStatus: 'running',
+    }),
   });
   const res1 = await execCli(['send', UUID_A, '--kind', 'QUESTION', '--json', 'Ready to deploy?'], {
     fetch: primary.fetch,
@@ -211,24 +215,35 @@ test('send: primary execute endpoint and fallback to /messages on 404 in auto mo
   assert.equal(res1.exitCode, 0);
   assert.equal(primary.calls.length, 1);
   assert.equal(primary.calls[0].method, 'POST');
-  assert.equal(primary.calls[0].path, '/api/v0/droid/execute');
-  assert.deepEqual(primary.calls[0].body, {
-    prompt: '[QUESTION]\n\nReady to deploy?',
-    target: { kind: 'session', sessionId: UUID_A },
-  });
+  assert.equal(primary.calls[0].path, `/api/v0/sessions/${UUID_A}/messages`);
+  assert.deepEqual(primary.calls[0].body, { text: '[QUESTION]\n\nReady to deploy?' });
 
-  // Fallback to /messages when /execute returns 404
+  // Fallback to /droid/execute when /messages returns 403
   const fallback = createFetchMock({
-    'POST /api/v0/droid/execute': mockResponse(404, { error: 'Not found' }),
-    [`POST /api/v0/sessions/${UUID_A}/messages`]: mockResponse(201, { id: 'msg-1' }),
+    [`POST /api/v0/sessions/${UUID_A}/messages`]: mockResponse(403, { error: 'Forbidden' }),
+    'POST /api/v0/droid/execute': mockResponse(202, { sessionId: UUID_A, messageId: 'msg-2' }),
   });
   const res2 = await execCli(['send', UUID_A, '--json', 'Fallback test'], { fetch: fallback.fetch });
   assert.equal(res2.exitCode, 0);
   assert.deepEqual(
     fallback.calls.map((c) => `${c.method} ${c.path}`),
-    ['POST /api/v0/droid/execute', `POST /api/v0/sessions/${UUID_A}/messages`],
+    [`POST /api/v0/sessions/${UUID_A}/messages`, 'POST /api/v0/droid/execute'],
   );
-  assert.deepEqual(fallback.calls[1].body, { text: 'Fallback test' });
+  assert.deepEqual(fallback.calls[1].body, {
+    prompt: 'Fallback test',
+    target: { kind: 'session', sessionId: UUID_A },
+  });
+
+  // Explicit --endpoint execute calls /droid/execute directly
+  const execOnly = createFetchMock({
+    'POST /api/v0/droid/execute': mockResponse(202, { sessionId: UUID_A, messageId: 'msg-3' }),
+  });
+  const res3 = await execCli(['send', UUID_A, '--endpoint', 'execute', '--json', 'Direct execute'], {
+    fetch: execOnly.fetch,
+  });
+  assert.equal(res3.exitCode, 0);
+  assert.equal(execOnly.calls.length, 1);
+  assert.equal(execOnly.calls[0].path, '/api/v0/droid/execute');
 });
 
 test('send: supports multiline UTF-8 & umlauts via --file and stdin (-)', async () => {
@@ -238,21 +253,21 @@ test('send: supports multiline UTF-8 & umlauts via --file and stdin (-)', async 
 
   try {
     const mock1 = createFetchMock({
-      'POST /api/v0/droid/execute': mockResponse(200, { ok: true }),
+      [`POST /api/v0/sessions/${UUID_A}/messages`]: mockResponse(200, { messageId: 'm1' }),
     });
     const resFile = await execCli(['send', UUID_A, '--file', tmpFile, '--json'], { fetch: mock1.fetch });
     assert.equal(resFile.exitCode, 0);
-    assert.equal(mock1.calls[0].body.prompt, utf8Text);
+    assert.equal(mock1.calls[0].body.text, utf8Text);
 
     const mock2 = createFetchMock({
-      'POST /api/v0/droid/execute': mockResponse(200, { ok: true }),
+      [`POST /api/v0/sessions/${UUID_A}/messages`]: mockResponse(200, { messageId: 'm2' }),
     });
     const resStdin = await execCli(['send', UUID_A, '--from', 'Überblick', '--kind', 'FYI', '-', '--json'], {
       fetch: mock2.fetch,
       readStdin: async () => utf8Text,
     });
     assert.equal(resStdin.exitCode, 0);
-    assert.equal(mock2.calls[0].body.prompt, `[From workstream "Überblick" | FYI]\n\n${utf8Text}`);
+    assert.equal(mock2.calls[0].body.text, `[From workstream "Überblick" | FYI]\n\n${utf8Text}`);
   } finally {
     fs.rmSync(tmpFile, { force: true });
   }
@@ -369,6 +384,15 @@ test('broadcast: requires --match or --all; --dry makes ZERO POST calls; partial
   assert.equal(dryData.dryRun, true);
   assert.equal(dryData.targets.length, 2);
 
+  // Anchored regex --match "^Release API$" matches strictly 1 workstream
+  const regexRes = await execCli(['broadcast', '--match', '^Release API$', '--kind', 'FYI', '--dry', '--json', 'Anchored'], {
+    fetch: dryMock.fetch,
+  });
+  assert.equal(regexRes.exitCode, 0);
+  const regexData = JSON.parse(regexRes.stdout);
+  assert.equal(regexData.targets.length, 1);
+  assert.equal(regexData.targets[0].sessionId, UUID_A);
+
   // Partial failure exits 1
   const partialMock = createFetchMock({
     'GET /api/v0/sessions/workstreams/home': mockResponse(200, {
@@ -377,10 +401,8 @@ test('broadcast: requires --match or --all; --dry makes ZERO POST calls; partial
         { sessionId: UUID_B, title: 'Release Web', status: 'idle' },
       ],
     }),
-    'POST /api/v0/droid/execute': ({ body }) => {
-      if (body.target.sessionId === UUID_A) return mockResponse(200, { ok: true });
-      return mockResponse(500, { error: 'Internal server error' });
-    },
+    [`POST /api/v0/sessions/${UUID_A}/messages`]: mockResponse(200, { messageId: 'ok-1' }),
+    [`POST /api/v0/sessions/${UUID_B}/messages`]: mockResponse(500, { error: 'Internal server error' }),
   });
   const partialRes = await execCli(['broadcast', '--all', '--json', 'Sync up'], { fetch: partialMock.fetch });
   assert.equal(partialRes.exitCode, 1);

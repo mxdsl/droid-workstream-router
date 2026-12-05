@@ -66,7 +66,7 @@ node "${DROID_PLUGIN_ROOT}/bin/ws-msg.mjs" send <target> --dry "Preview message"
 
 ### 4. Broadcast to multiple workstreams
 
-Always run `--dry` first to verify the exact target list before sending a live broadcast:
+Always run `--dry` first to verify the exact target list before sending a live broadcast (`--match` accepts a case-insensitive regex or substring):
 
 ```bash
 node "${DROID_PLUGIN_ROOT}/bin/ws-msg.mjs" broadcast --match "release" --kind FYI --dry "Code freeze starts at 17:00 UTC."
