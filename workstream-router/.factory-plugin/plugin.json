@@ -1,0 +1,14 @@
+{
+  "name": "workstream-router",
+  "description": "Cross-workstream discovery, messaging, status inspection, and task routing for Factory workstreams.",
+  "version": "1.0.0",
+  "license": "MIT",
+  "keywords": [
+    "factory",
+    "droid",
+    "workstreams",
+    "routing",
+    "messaging",
+    "delegation"
+  ]
+}
