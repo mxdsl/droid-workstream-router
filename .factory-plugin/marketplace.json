@@ -2,7 +2,7 @@
   "name": "droid-workstream-router",
   "description": "Cross-workstream discovery, messaging, status inspection, and task routing for Factory Droid workstreams.",
   "owner": {
-    "name": "workstream-router"
+    "name": "mxdsl"
   },
   "plugins": [
     {

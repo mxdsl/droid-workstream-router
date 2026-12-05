@@ -13,22 +13,34 @@ A standalone, zero-dependency **Factory Droid Plugin** (`workstream-router`) tha
 ## Prerequisites
 
 1. **Node.js >= 18** (uses built-in `fetch` and `node:test`; zero npm dependencies).
-2. **`FACTORY_API_KEY`** exported in your environment, or stored in a `.env` file referenced by `WS_ROUTER_ENV_FILE`:
+2. **`FACTORY_API_KEY`** — create a key at [app.factory.ai/settings/api-keys](https://app.factory.ai/settings/api-keys) and expose it in your environment (or in a `.env` file referenced by `WS_ROUTER_ENV_FILE`):
+
+   **macOS / Linux:**
    ```bash
    export FACTORY_API_KEY="fk-..."
-   # or:
+   # or load from a .env file:
    export WS_ROUTER_ENV_FILE="$HOME/.factory/.env"
    ```
+
+   **Windows (PowerShell):**
+   ```powershell
+   $env:FACTORY_API_KEY="fk-..."
+   # or load from a .env file:
+   $env:WS_ROUTER_ENV_FILE="$HOME\.factory\.env"
+   ```
+
    The CLI never prints, logs, or commits your API key.
 
 ## Installation (2 Commands)
 
-From a local clone (or Git repository URL):
+Install directly from GitHub:
 
 ```bash
-droid plugin marketplace add /path/to/droid-workstream-router
+droid plugin marketplace add mxdsl/droid-workstream-router
 droid plugin install workstream-router@droid-workstream-router --scope user
 ```
+
+*(Alternative: from a local clone, run `droid plugin marketplace add /path/to/droid-workstream-router` instead of the first command.)*
 
 Verify installation:
 
@@ -37,6 +49,13 @@ droid plugin list --scope user
 ```
 
 Expected output shows `workstream-router@droid-workstream-router` as `Enabled`.
+
+### Quickstart
+
+Open any Factory Droid session or workstream and run:
+
+- `/ws-status` — list your reachable workstreams and their live states.
+- `/route <signal>` — match a request to the right workstream, preview with `--dry`, and delegate it.
 
 ## CLI Usage
 

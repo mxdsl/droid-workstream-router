@@ -2,6 +2,11 @@
   "name": "workstream-router",
   "description": "Cross-workstream discovery, messaging, status inspection, and task routing for Factory workstreams.",
   "version": "1.0.0",
+  "author": {
+    "name": "mxdsl"
+  },
+  "homepage": "https://github.com/mxdsl/droid-workstream-router",
+  "repository": "https://github.com/mxdsl/droid-workstream-router",
   "license": "MIT",
   "keywords": [
     "factory",
