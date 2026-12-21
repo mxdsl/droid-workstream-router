@@ -1,0 +1,180 @@
+{
+  "formatVersion": 1,
+  "templates": [
+    {
+      "id": "core-development-partner",
+      "category": "engineering",
+      "title": "Core Development Partner",
+      "text": "Be our core development partner: take issues from triage to merged PRs, keep main green, and run agents across our dev machines.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "vulnerability-discovery-remediation",
+      "category": "engineering",
+      "title": "Vulnerability Discovery & Remediation",
+      "text": "Scan our services for vulnerabilities, rank them by exploitability, and open fixes with tests and evidence.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "migration",
+      "category": "engineering",
+      "title": "Migration",
+      "text": "Migrate the billing service to Stripe v2 in parallel slices, each behind a flag with a tested rollback.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "automated-research-discovery",
+      "category": "engineering",
+      "title": "Automated Research & Discovery",
+      "text": "Find out what most improves the quality of our core feature, starting from the evals we already have.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "ai-development-automation",
+      "category": "engineering",
+      "title": "AI Development Automation",
+      "text": "Wire Droids into CI/CD: fix failing checks, triage flaky tests, and keep dependencies current.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "custom",
+      "category": "engineering",
+      "title": "Custom",
+      "text": "",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "security-partner",
+      "category": "security",
+      "title": "Security Partner",
+      "text": "Be our security partner: review risky changes before they merge, answer security questions, and fix what you find with PRs.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "compliance-readiness",
+      "category": "security",
+      "title": "Compliance Readiness",
+      "text": "Get us ready for our SOC 2 audit: close the control gaps and collect the evidence auditors will ask for.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "threat-research",
+      "category": "security",
+      "title": "Threat Research",
+      "text": "Find the most likely ways an attacker could get into our systems, and test which of our defenses stop them.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "security-operating-system",
+      "category": "security",
+      "title": "Security Operating System",
+      "text": "Run our security operating system: security review on every PR, vulnerability management, access reviews, and incident response.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "data-partner",
+      "category": "data",
+      "title": "Data Partner",
+      "text": "Be our data partner: answer data questions with queries we can check, and keep our pipelines and dashboards healthy.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "data-quality-monitoring",
+      "category": "data",
+      "title": "Data Quality Monitoring",
+      "text": "Catch broken pipelines, stale tables, and bad data before anyone relies on them.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "data-platform-migration",
+      "category": "data",
+      "title": "Data Platform Migration",
+      "text": "Move our pipelines to a new warehouse with every key table matching the old one, then retire the old setup.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "data-science-analytics",
+      "category": "data",
+      "title": "Data Science & Analytics",
+      "text": "Find what drives our key metric, and build a model we can use to forecast it.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "data-operating-system",
+      "category": "data",
+      "title": "Data Operating System",
+      "text": "Run our data operating system: pipeline health, data quality checks, one set of metric definitions, and the dashboards people rely on.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "product-partner",
+      "category": "product",
+      "title": "Product Partner",
+      "text": "Be our product partner: turn feedback and requests into specs, keep the roadmap honest, and prototype ideas before we commit engineering time.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "product-quality-trust",
+      "category": "product",
+      "title": "Product Quality & Trust",
+      "text": "Find and fix the issues customers hit first, such as broken flows, regressions, and error spikes, before they become tickets.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "launch",
+      "category": "product",
+      "title": "Launch",
+      "text": "Take our next feature from beta to general availability: rollout complete, docs and changelog out, and a launch dashboard live.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "product-research-analytics",
+      "category": "product",
+      "title": "Product Research & Analytics",
+      "text": "Find out where users drop off after their first weeks, using our analytics and customer conversations.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "product-operating-system",
+      "category": "product",
+      "title": "Product Operating System",
+      "text": "Run our product operating system: keep goals, the roadmap, and issue tracking accurate, route feedback, and send the weekly product update.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "design-partner",
+      "category": "product",
+      "title": "Design Partner",
+      "text": "Be our design partner: explore directions, prototype in code, and keep designs and shipped UI in sync.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "ux-quality-accessibility",
+      "category": "product",
+      "title": "UX Quality & Accessibility",
+      "text": "Keep the product accessible and visually consistent, and fix UI regressions within a week.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "redesign",
+      "category": "product",
+      "title": "Redesign",
+      "text": "Move one area of the product to our new design system, with every screen on new components and the old styles removed.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "design-research",
+      "category": "product",
+      "title": "Design Research",
+      "text": "Find where new users get stuck in onboarding and test two fixes.",
+      "source": "Factory starter template, original text"
+    },
+    {
+      "id": "design-operating-system",
+      "category": "product",
+      "title": "Design Operating System",
+      "text": "Run our design operating system: maintain DESIGN.md, the brand guidelines, and our visual language, and keep tokens and components in sync between design files and code.",
+      "source": "Factory starter template, original text"
+    }
+  ]
+}

@@ -1,0 +1,376 @@
+import { createHash } from 'node:crypto';
+import { RestError, UNSAFE_CHAR_RE } from './rest.mjs';
+import {
+  FORMAT_VERSION, StateError, isProjectClosedOrLocked, outboxEventPath, pathMod,
+  readOutboxRecord, readProjectRecord, scanOutboxRecords, withState, writeJsonAtomic,
+} from './state.mjs';
+
+export { pathMod };
+
+export const ATTEMPT_SPACING_MS = 10 * 60 * 1000;
+export const MAX_ATTEMPTS = 3;
+export const DEADLINE_MS = 60 * 60 * 1000;
+export const MAX_DUE_RETRIES = 10;
+
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REASON_RE = /^[A-Z_]{1,32}$/;
+const NOT_SENT_ERRNOS = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+const NOT_ACCEPTED = new Set(['not_sent', '404']);
+
+export const normalizeText = (text) => String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+export const extractMessages = (d) => (Array.isArray(d) ? d : (d?.messages ?? d?.items ?? d?.data ?? []));
+export const msgText = (m) => (!m || typeof m !== 'object' ? '' : typeof m.text === 'string' ? m.text : typeof m.content === 'string' ? m.content
+  : Array.isArray(m.content) ? m.content.map((p) => (typeof p === 'string' ? p : p?.text ?? '')).filter(Boolean).join('\n') : '');
+
+const toMs = (v) => (v instanceof Date ? v.getTime() : typeof v === 'number' ? v : Date.parse(v));
+const clsOf = (a) => a?.class ?? 'unknown';
+
+const HDR_VAL = '[^\\s\\]]+';
+const MSG_HDR_FIELDS = [
+  ['e', 'eventId', HDR_VAL], ['p', 'projectId', HDR_VAL], ['f', 'from', HDR_VAL],
+  ['t', 'target', HDR_VAL], ['r', 'roleId', HDR_VAL], ['len', 'len', '\\d+'], ['sha', 'sha', '[0-9a-f]{16}'],
+];
+const REPLY_HDR_FIELDS = [['ref', 'ref', HDR_VAL], ['f', 'from', HDR_VAL], ['t', 'target', HDR_VAL]];
+const VER_HDR_RE = /^\[wsr\/(\d+) /;
+const headerRe = (typPat, fields) => new RegExp(`^\\[wsr/1 (${typPat}) ${fields.map(([k, , p]) => `${k}=(${p})`).join(' ')}\\]$`);
+const REPLY_HDR_RE = headerRe('ACK|NACK', REPLY_HDR_FIELDS);
+const MSG_HDR_RE = headerRe('[A-Z][A-Z0-9_-]*', MSG_HDR_FIELDS);
+const formatHeader = (typ, fields, vals) => `[wsr/1 ${typ} ${fields.map(([k, p]) => `${k}=${vals[p]}`).join(' ')}]`;
+const cleanOneLine = (v) => String(v ?? '').replace(UNSAFE_CHAR_RE, ' ').replace(/[\r\n]/g, ' ').trim();
+
+export function buildMessage({ typ = 'MSG', eventId, projectId = '-', from = '-', target, roleId = '-', name = '-', text }) {
+  const norm = normalizeText(text), len = Buffer.byteLength(norm, 'utf8');
+  const sha = createHash('sha256').update(norm, 'utf8').digest('hex').slice(0, 16);
+  const f = typeof from === 'string' && UUID_RE.test(from) ? from : '-';
+  const sender = cleanOneLine(name) || '-';
+  const header = formatHeader(typ, MSG_HDR_FIELDS, { eventId, projectId: projectId || '-', from: f, target, roleId: roleId || '-', len, sha });
+  return { header, body: `${header}\n\nFrom "${sender}" (Workstream-Router)\n\n${norm}`, len, sha, text: norm };
+}
+
+export function buildReply({ typ, ref, from, target, reason = null, projectName = null }) {
+  const hdr = formatHeader(typ, REPLY_HDR_FIELDS, { ref, from, target });
+  if (typ === 'ACK') return `${hdr}\n\naccepted`;
+  const pn = reason === 'OCCUPIED' && projectName ? ` project=${cleanOneLine(projectName)}` : '';
+  return `${hdr}\n\nreason=${reason}${pn}`;
+}
+
+export function parseHeader(line) {
+  const vm = typeof line === 'string' ? VER_HDR_RE.exec(line) : null;
+  if (!vm) return null;
+  const version = Number(vm[1]);
+  if (version < 1) return null;
+  if (version > 1) return { version, kind: 'future' };
+  const rm = REPLY_HDR_RE.exec(line);
+  if (rm) return { version: 1, kind: 'reply', typ: rm[1], ...Object.fromEntries(REPLY_HDR_FIELDS.map(([, p], i) => [p, rm[i + 2]])) };
+  const mm = MSG_HDR_RE.exec(line);
+  if (!mm) return null;
+  return { version: 1, kind: 'msg', typ: mm[1], ...Object.fromEntries(MSG_HDR_FIELDS.map(([, p], i) => [p, p === 'len' ? Number(mm[i + 2]) : mm[i + 2]])) };
+}
+
+export function exitOf(event) {
+  const es = event?.endState;
+  if (!es) return 3;
+  if (es === 'CONFIRMED' || es === 'REDIRECTED') return 0;
+  return (es === 'PROVEN_IN_HISTORY' || es === 'UNVERIFIABLE') ? 4 : 1;
+}
+
+export function decide(event, now, { kind = event?.kind ?? 'free' } = {}) {
+  if (event.endState) return { action: 'none', endState: event.endState };
+  const attempts = event.attempts ?? [], last = attempts.at(-1), lastCls = last ? clsOf(last) : null;
+  if (lastCls === 'rejected') {
+    return { action: 'finalize', endState: last.status === 403 ? 'FAILED(NO_ACCESS)' : 'FAILED(AUTH)' };
+  }
+  if (attempts.length >= MAX_ATTEMPTS) {
+    if (attempts.every((a) => clsOf(a) === '404')) return { action: 'finalize', endState: 'FAILED(TARGET_GONE)' };
+    if (attempts.every((a) => clsOf(a) === 'not_sent')) return { action: 'finalize', endState: 'FAILED(OFFLINE)' };
+  }
+  const nowMs = toMs(now), deadlineMs = event.deadlineAt ? toMs(event.deadlineAt) : Infinity;
+  if (nowMs >= deadlineMs) {
+    return !attempts.length ? { action: 'finalize', endState: 'FAILED(NOT_SENT)' } : { action: 'history' };
+  }
+  const retryable = kind === 'slot' ? (lastCls !== null && lastCls !== 'rejected') : NOT_ACCEPTED.has(lastCls);
+  if (retryable && attempts.length < MAX_ATTEMPTS) {
+    const dueMs = toMs(last.at) + ATTEMPT_SPACING_MS;
+    if (nowMs >= dueMs) return { action: 'retry', attempt: attempts.length + 1, dueAt: new Date(dueMs).toISOString() };
+    return { action: 'open', deadlineAt: event.deadlineAt, nextRetryAt: dueMs < deadlineMs ? new Date(dueMs).toISOString() : null };
+  }
+  return { action: 'open', deadlineAt: event.deadlineAt, nextRetryAt: null };
+}
+
+function classifyError(k, at, err) {
+  const isRest = err instanceof RestError;
+  const endpoint = isRest && typeof err.endpoint === 'string' && err.endpoint.endsWith('/droid/execute') ? 'execute' : 'messages';
+  const status = isRest ? (err.status || null) : null;
+  const fallbackFrom = isRest && typeof err.fallbackFrom === 'number' ? err.fallbackFrom : null;
+  const errno = isRest ? (err.errno ?? null) : (err?.cause?.code ?? err?.code ?? null);
+  let cls = 'unknown';
+  if (isRest) {
+    if (err.code === 'AUTH') cls = 'rejected';
+    else if (err.code === 'NO_KEY' || err.code === 'BAD_BASE') cls = 'not_sent';
+    else if (err.code === 'HTTP' && err.status === 429) cls = 'not_sent';
+    else if (err.code === 'NETWORK' && NOT_SENT_ERRNOS.has(errno)) cls = 'not_sent';
+    else if (fallbackFrom !== null) {
+      if (err.code === 'HTTP' && fallbackFrom === 404 && err.status === 404) cls = '404';
+      else if (err.code === 'HTTP' && fallbackFrom === 403 && err.status === 403) cls = 'rejected';
+    } else if (err.code === 'HTTP' && err.status === 403) cls = 'rejected';
+    else if (err.code === 'HTTP' && err.status === 404) cls = '404';
+  }
+  return fallbackFrom !== null
+    ? { k, at, endpoint, class: cls, status, fallbackFrom, errno }
+    : { k, at, endpoint, class: cls, status, errno };
+}
+
+export async function runAttempt(dir, event, rest, deps, { save, now: attemptNow, holdReports = false, beforeSend } = {}) {
+  rest.preflight();
+  const now = attemptNow ?? deps.now(), at = now.toISOString();
+  const prev = event.attempts ?? [], k = prev.length + 1;
+  const firstAttemptAt = k === 1 ? at : event.firstAttemptAt;
+  const deadlineAt = k === 1 ? new Date(now.getTime() + DEADLINE_MS).toISOString() : event.deadlineAt;
+  const write = save ?? ((ev) => writeJsonAtomic(outboxEventPath(dir, event.eventId, deps), ev, deps));
+  const pre = { ...event, firstAttemptAt, deadlineAt, state: 'ATTEMPT', attempts: [...prev, { k, at, endpoint: null, class: null, status: null, errno: null }] };
+  await write(pre);
+  if (beforeSend && !(await beforeSend(pre))) {
+    const aborted = { ...event, state: 'DONE', endState: 'FAILED(DEADLINE)', ...(holdReports ? { reportPending: true } : {}) };
+    await write(aborted);
+    return aborted;
+  }
+  let res;
+  try {
+    const r = await rest.send(event.target.sessionId, event.body);
+    res = { k, at, endpoint: r.endpoint, class: 'accepted', status: r.status, ...(r.fallbackFrom !== undefined ? { fallbackFrom: r.fallbackFrom } : {}), errno: null };
+  } catch (err) {
+    res = classifyError(k, at, err);
+  }
+  const post = { ...pre, attempts: [...prev, res] }, dec = decide(post, deps.now());
+  const next = dec.action === 'finalize'
+    ? { ...post, state: 'DONE', endState: dec.endState, ...(holdReports ? { reportPending: true } : {}) }
+    : { ...post, state: 'OPEN', endState: null };
+  try {
+    await write(next);
+  } catch (err) {
+    if (err && typeof err === 'object') err.event = next;
+    throw err;
+  }
+  return next;
+}
+
+export async function sendOne(dir, { eventId, target, from, name, text, projectId = '-' }, rest, deps) {
+  const id = eventId ?? deps.randomUUID();
+  const pid = projectId || '-';
+  const { header, body } = buildMessage({ typ: 'MSG', eventId: id, projectId: '-', from, target: target.sessionId, roleId: '-', name, text });
+  return runAttempt(dir, {
+    formatVersion: FORMAT_VERSION, eventId: id, typ: 'MSG', kind: 'free',
+    projectId: pid,
+    target: { sessionId: target.sessionId, name: target.name },
+    header, body, createdAt: deps.now().toISOString(), firstAttemptAt: null, deadlineAt: null, attempts: [], state: 'PLANNED', endState: null, log: [],
+  }, rest, deps);
+}
+
+// One history read per event; an unreadable history counts as not provable.
+export async function checkHistory(rest, event) {
+  try {
+    const list = extractMessages((await rest.getMessages(event.target.sessionId, { role: 'user', limit: 50 })).data);
+    if (Array.isArray(list) && list.some((m) => m?.role === 'user' && msgText(m).split('\n').some((l) => l.replace(/\r$/, '') === event.header))) {
+      return 'PROVEN_IN_HISTORY';
+    }
+  } catch {}
+  return 'UNVERIFIABLE';
+}
+
+export function recordReply(event, reply, now, { allowLateAck = false } = {}) {
+  const { typ, reason = null } = reply ?? {};
+  if (typ !== 'ACK' && typ !== 'NACK') throw new TypeError('reply typ must be ACK or NACK');
+  if (typ === 'NACK' ? (typeof reason !== 'string' || !REASON_RE.test(reason)) : (reason !== null && (typeof reason !== 'string' || !REASON_RE.test(reason)))) {
+    throw new TypeError('invalid reply reason');
+  }
+  const at = (now instanceof Date ? now : new Date(now)).toISOString();
+  const log = [...(event.log ?? []), { at, typ, reason }];
+  if (event.endState) {
+    if (allowLateAck && event.typ === 'MAIN_SWITCH' && typ === 'ACK') {
+      return { ...event, state: 'DONE', endState: 'CONFIRMED', log };
+    }
+    return { ...event, log };
+  }
+  if (typ === 'ACK') return { ...event, state: 'DONE', endState: 'CONFIRMED', log };
+  if (reason === 'DAMAGED') return { ...event, log };
+  return { ...event, state: 'DONE', endState: `FAILED(REJECTED:${reason})`, log };
+}
+
+export async function applyReply(dir, eventId, reply, deps) {
+  const cur = await readOutboxRecord(dir, eventId, deps);
+  if (cur === null) return null;
+  const next = recordReply(cur, reply, deps.now());
+  await writeJsonAtomic(outboxEventPath(dir, eventId, deps), next, deps);
+  return next;
+}
+
+export const scanOutbox = (dir, deps) => scanOutboxRecords(dir, deps);
+
+const isOutboxFirst = (ev) => Boolean(ev?.catchUp === true && ev.state === 'PLANNED' && !(ev.attempts?.length));
+export const hasValidProjectId = (ev) => typeof ev?.projectId === 'string' && (ev.projectId === '-' || UUID_RE.test(ev.projectId));
+
+export function selectDue(events, now, { kind, checkProjectId = false } = {}) {
+  const deadlines = [], firsts = [], retries = [];
+  for (const ev of events) {
+    if (ev.endState) continue;
+    if (checkProjectId && !hasValidProjectId(ev)) {
+      deadlines.push({ ev, dec: { action: 'finalize', endState: 'FAILED(LEGACY_ENTRY)' } });
+      continue;
+    }
+    if (isOutboxFirst(ev)) { firsts.push({ ev }); continue; }
+    const dec = decide(ev, now, { kind });
+    if (dec.action === 'history' || dec.action === 'finalize') deadlines.push({ ev, dec });
+    else if (dec.action === 'retry') retries.push({ ev, dec, dueMs: toMs(dec.dueAt) });
+  }
+  firsts.sort((a, b) => String(a.ev.createdAt).localeCompare(String(b.ev.createdAt)) || a.ev.eventId.localeCompare(b.ev.eventId));
+  retries.sort((a, b) => a.dueMs - b.dueMs || String(a.ev.createdAt).localeCompare(String(b.ev.createdAt)) || a.ev.eventId.localeCompare(b.ev.eventId));
+  return { deadlines, firsts, retries };
+}
+
+export async function isOutboxBlocked(dir, ev, deps) {
+  if (!ev || ev.endState || ev.typ === 'HANDOFF_OK' || !hasValidProjectId(ev) || ev.projectId === '-') {
+    return false;
+  }
+  const p = await readProjectRecord(dir, ev.projectId, deps);
+  if (p === null) return ev.typ !== 'QUESTION';
+  return isProjectClosedOrLocked(p);
+}
+
+export async function filterUnblockedOutbox(dir, events, deps) {
+  const out = [];
+  for (const ev of events) {
+    if (!ev.endState && await isOutboxBlocked(dir, ev, deps)) continue;
+    out.push(ev);
+  }
+  return out;
+}
+
+export async function finalizeBlockedOutbox(ctx, { silentBusy = false, includeInvalidProject = false } = {}) {
+  const candidates = [];
+  for (const ev of ctx.outbox ?? []) {
+    if (ev.endState) continue;
+    if ((includeInvalidProject && !hasValidProjectId(ev)) || await isOutboxBlocked(ctx.dir, ev, ctx.deps)) {
+      candidates.push(ev.eventId);
+    }
+  }
+  if (!candidates.length) return [];
+  try {
+    return await withState(ctx.argv, ctx.deps, async ({ dir }) => {
+      const finalized = [];
+      for (const id of candidates) {
+        const ev = await readOutboxRecord(dir, id, ctx.deps);
+        if (!ev || ev.endState) continue;
+        const invalidProject = includeInvalidProject && !hasValidProjectId(ev);
+        if (!invalidProject && !(await isOutboxBlocked(dir, ev, ctx.deps))) continue;
+        const endState = invalidProject ? 'FAILED(LEGACY_ENTRY)' : 'FAILED(CLOSING)';
+        const next = { ...ev, state: 'DONE', endState, ...(ctx.holdReports ? { reportPending: true } : {}) };
+        await writeJsonAtomic(outboxEventPath(dir, id, ctx.deps), next, ctx.deps);
+        finalized.push(next);
+      }
+      return finalized;
+    });
+  } catch (err) {
+    if (silentBusy && err instanceof StateError && err.code === 'LOCK_BUSY') return [];
+    throw err;
+  }
+}
+
+export async function listDue(ctx) {
+  const unblocked = await filterUnblockedOutbox(ctx.dir, ctx.outbox ?? [], ctx.deps);
+  const { deadlines, firsts, retries } = selectDue(unblocked, ctx.deps.now(), { checkProjectId: true });
+  const cappedFirsts = firsts.slice(0, MAX_DUE_RETRIES);
+  const rem = Math.max(0, MAX_DUE_RETRIES - cappedFirsts.length);
+  return [
+    ...deadlines.map(({ ev, dec }) => ({ id: ev.eventId, summary: `deadline e=${ev.eventId} ${ev.typ ?? 'MSG'} to "${ev.target?.name ?? '-'}": ${dec.action === 'history' ? 'history check' : dec.endState}` })),
+    ...cappedFirsts.map(({ ev }) => ({ id: ev.eventId, summary: `send e=${ev.eventId} ${ev.typ ?? 'MSG'} to "${ev.target?.name ?? '-'}": attempt 1/${MAX_ATTEMPTS}` })),
+    ...retries.slice(0, rem).map(({ ev, dec }) => ({ id: ev.eventId, summary: `retry e=${ev.eventId} ${ev.typ ?? 'MSG'} to "${ev.target?.name ?? '-'}": attempt ${dec.attempt}/${MAX_ATTEMPTS}` })),
+  ];
+}
+
+const makeReport = (ev) => ({ eventId: ev.eventId, typ: ev.typ, target: ev.target, endState: ev.endState, exit: exitOf(ev), deadlineAt: ev.deadlineAt });
+
+// Results a tick saved without printing them; the next command reports them once, as if it had
+// found them due itself.
+export async function takeHeldReports(ctx) {
+  if (!(await scanOutbox(ctx.dir, ctx.deps)).some((ev) => ev.reportPending)) return [];
+  return withState(ctx.argv, ctx.deps, async ({ dir }) => {
+    const out = [];
+    try {
+      for (const ev of await scanOutbox(dir, ctx.deps)) {
+        if (!ev.reportPending) continue;
+        const { reportPending, ...rest } = ev;
+        await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), rest, ctx.deps);
+        out.push(makeReport(rest));
+      }
+    } catch (err) { err.reports = [...out, ...(err.reports ?? [])]; throw err; }
+    return out;
+  });
+}
+
+export async function processDue(ctx) {
+  ctx.outboxRetriesUsed = 0;
+  const unblocked = await filterUnblockedOutbox(ctx.dir, ctx.outbox ?? [], ctx.deps);
+  const { deadlines, firsts, retries } = selectDue(unblocked, ctx.deps.now(), { checkProjectId: true });
+  if (!deadlines.length && !firsts.length && !retries.length) return [];
+  const reports = [];
+  const hold = (ev) => (ctx.holdReports ? { ...ev, reportPending: true } : ev);
+  try {
+    return await withState(ctx.argv, ctx.deps, async ({ dir }) => {
+      const readOpen = async (id) => {
+        const ev = await readOutboxRecord(dir, id, ctx.deps);
+        return !ev || ev.endState ? null : ev;
+      };
+      const finishBlocked = async (ev) => {
+        const next = { ...ev, state: 'DONE', endState: 'FAILED(CLOSING)' };
+        await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), next, ctx.deps);
+      };
+      const finish = async (ev, dec) => {
+        const next = hold({ ...ev, state: 'DONE', endState: dec.action === 'history' ? await checkHistory(ctx.rest, ev) : dec.endState });
+        await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), next, ctx.deps);
+        reports.push(makeReport(next));
+      };
+      for (const { ev: cand } of deadlines) {
+        if (ctx.overBudget?.()) break;
+        const ev = await readOpen(cand.eventId);
+        if (!ev) continue;
+        if (!hasValidProjectId(ev)) { await finish(ev, { action: 'finalize', endState: 'FAILED(LEGACY_ENTRY)' }); continue; }
+        if (await isOutboxBlocked(dir, ev, ctx.deps)) { await finishBlocked(ev); continue; }
+        const dec = decide(ev, ctx.deps.now());
+        if (dec && (dec.action === 'history' || dec.action === 'finalize')) await finish(ev, dec);
+      }
+      let retriesDone = 0;
+      for (const { ev: cand } of firsts) {
+        if (retriesDone >= MAX_DUE_RETRIES || ctx.overBudget?.()) break;
+        const ev = await readOpen(cand.eventId);
+        if (!ev) continue;
+        if (!hasValidProjectId(ev)) { await finish(ev, { action: 'finalize', endState: 'FAILED(LEGACY_ENTRY)' }); continue; }
+        if (await isOutboxBlocked(dir, ev, ctx.deps)) { await finishBlocked(ev); continue; }
+        if (!isOutboxFirst(ev)) continue;
+        retriesDone += 1;
+        ctx.outboxRetriesUsed = retriesDone;
+        const next = await runAttempt(dir, ev, ctx.rest, ctx.deps, { holdReports: ctx.holdReports });
+        if (next.endState) reports.push(makeReport(next));
+      }
+      for (const { ev: cand } of retries) {
+        if (retriesDone >= MAX_DUE_RETRIES || ctx.overBudget?.()) break;
+        const ev = await readOpen(cand.eventId);
+        if (!ev) continue;
+        if (!hasValidProjectId(ev)) { await finish(ev, { action: 'finalize', endState: 'FAILED(LEGACY_ENTRY)' }); continue; }
+        if (await isOutboxBlocked(dir, ev, ctx.deps)) { await finishBlocked(ev); continue; }
+        const dec = decide(ev, ctx.deps.now());
+        if (!dec) continue;
+        if (dec.action === 'history' || dec.action === 'finalize') await finish(ev, dec);
+        else if (dec.action === 'retry') {
+          retriesDone += 1;
+          ctx.outboxRetriesUsed = retriesDone;
+          const next = await runAttempt(dir, ev, ctx.rest, ctx.deps, { holdReports: ctx.holdReports });
+          if (next.endState) reports.push(makeReport(next));
+        }
+      }
+      return reports;
+    });
+  } catch (err) {
+    if (err && typeof err === 'object') err.reports = reports;
+    throw err;
+  }
+}

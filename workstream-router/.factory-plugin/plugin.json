@@ -1,19 +1,53 @@
 {
   "name": "workstream-router",
-  "description": "Cross-workstream discovery, messaging, status inspection, and task routing for Factory workstreams.",
-  "version": "1.0.0",
+  "description": "Start a project in a Factory workstream, add team members from a starter catalog and route messages between workstreams.",
+  "version": "2.8.0",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${DROID_PLUGIN_ROOT}/bin/hook.mjs"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${DROID_PLUGIN_ROOT}/bin/hook.mjs"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${DROID_PLUGIN_ROOT}/bin/hook.mjs"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
   "author": {
     "name": "mxdsl"
   },
-  "homepage": "https://github.com/mxdsl/droid-workstream-router",
-  "repository": "https://github.com/mxdsl/droid-workstream-router",
-  "license": "MIT",
-  "keywords": [
-    "factory",
-    "droid",
-    "workstreams",
-    "routing",
-    "messaging",
-    "delegation"
-  ]
+  "license": "MIT"
 }

@@ -1,21 +1,15 @@
 {
   "name": "droid-workstream-router",
-  "description": "Cross-workstream discovery, messaging, status inspection, and task routing for Factory Droid workstreams.",
-  "owner": {
-    "name": "mxdsl"
-  },
+  "description": "Workstream Router for Factory Droid.",
   "plugins": [
     {
       "name": "workstream-router",
-      "description": "Discover, message, delegate to, and inspect normal Factory workstreams via Factory's Public REST API with zero npm dependencies.",
       "source": "./workstream-router",
-      "category": "productivity",
-      "tags": [
-        "workstreams",
-        "routing",
-        "messaging",
-        "delegation"
-      ]
+      "description": "Start a project in a Factory workstream, add team members from a starter catalog and route messages between workstreams.",
+      "category": "productivity"
     }
-  ]
+  ],
+  "owner": {
+    "name": "mxdsl"
+  }
 }
