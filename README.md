@@ -76,6 +76,7 @@ When installed from a GitHub-backed Droid plugin marketplace, `wsr status` (with
   Droid only refreshes marketplace plugins at session start outside its 6-hour freshness window, so restarting a session alone may not fetch a newly published update immediately; run the manual commands above and then restart active sessions to load the new version.
 - To disable update checks and notices completely, set `WSR_UPDATE_CHECK=off` (also accepts `0`, `false`, or `no`).
 
+
 ## Starter catalog
 
 `workstream-router/catalog/templates.json` ships the starter task texts (`wsr team add --template <id>`). To change one, put an entry with the same `id` into `catalog.json` in the state directory:

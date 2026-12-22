@@ -1,7 +1,7 @@
 {
   "name": "workstream-router",
   "description": "Start a project in a Factory workstream, add team members from a starter catalog and route messages between workstreams.",
-  "version": "2.8.1",
+  "version": "2.9.0",
   "hooks": {
     "SessionStart": [
       {
