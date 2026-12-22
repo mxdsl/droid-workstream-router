@@ -5,8 +5,9 @@ The router lets one Factory workstream lead a project: it adds other workstreams
 
 ## Requirements
 
+- Windows and macOS only. On Linux and other unsupported systems, writing commands fail closed with exit 7 `UNSAFE_LOCK`.
 - Node.js 18 or newer. No npm install, no dependencies.
-- `FACTORY_API_KEY` in the environment. All sessions use the same key.
+- `FACTORY_API_KEY` in the environment (see [API key](#api-key)). All sessions use the same key.
 - No Git and no per-project configuration for routing. `/start` works in any directory. (Optional background update checks use `git ls-remote` against `github.com`.)
 
 ## Install
@@ -17,6 +18,24 @@ The repository is a plugin marketplace named `droid-workstream-router` with one 
 droid plugin marketplace add mxdsl/droid-workstream-router
 droid plugin install workstream-router@droid-workstream-router --scope user
 ```
+
+## API key
+
+`wsr` reads the key only from the `FACTORY_API_KEY` environment variable of the process that runs it. Create a key at <https://app.factory.ai/settings/api-keys>, and do not paste it into a chat.
+
+- **Windows:** open "Edit environment variables for your account" and add a user variable named `FACTORY_API_KEY` with your key as its value.
+- **macOS (zsh):** add `export FACTORY_API_KEY='<your key>'` to `~/.zshenv`.
+
+Then quit the Factory app completely, open it again, and open new terminals, because running processes keep their old environment. On macOS, a `droid exec` started with a clean environment (`env -i`) does not see variables from `~/.zshenv`, even with `SHELL=/bin/zsh`; pass the variable to such a run directly.
+
+To check, run the line for your shell inside a Droid session. It prints only `set` or `missing`:
+
+- PowerShell: `if ($env:FACTORY_API_KEY) { 'set' } else { 'missing' }`
+- zsh: `[ -n "$FACTORY_API_KEY" ] && echo set || echo missing`
+
+If it still prints `missing`, log out of your computer, log in again, and repeat the check.
+
+Every session that runs `wsr` needs the key: the main and every member, also when they share a computer. Without it, `wsr list`, for example, prints `NO_KEY: FACTORY_API_KEY is not set` and exits 1. If `wsr receive` reports `NO_KEY`, it has sent no ACK; run the same `receive` again once the key is set.
 
 ## Commands
 
