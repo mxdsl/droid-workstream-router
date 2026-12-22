@@ -5,7 +5,7 @@ The router lets one Factory workstream lead a project: it adds other workstreams
 
 ## Requirements
 
-- Windows and macOS only. On Linux and other unsupported systems, writing commands fail closed with exit 7 `UNSAFE_LOCK`.
+- Windows and macOS only. On Linux and other unsupported systems, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`.
 - Node.js 18 or newer. No npm install, no dependencies.
 - `FACTORY_API_KEY` in the environment (see [API key](#api-key)). All sessions use the same key.
 - No Git and no per-project configuration for routing. `/start` works in any directory. (Optional background update checks use `git ls-remote` against `github.com`.)
@@ -142,7 +142,7 @@ To move the project main to a fresh session on the same computer, run `/ws-hando
 | 7 | Precondition refused, also `REQUIRES_FORCE`, `CLOSING`, `HANDOFF_OPEN`, `HANDOFF_IN_PROGRESS`, `NO_HANDOFF`, `OPEN_COPIES`, `LOCK_BUSY`, `UNSAFE_LOCK` and `UNSAFE_MESSAGES_DIR` |
 | 8 | Old state format (`OUTDATED_FORMAT`, state formats `2`–`7`); back up `~/.droid-workstream-router` by moving it elsewhere, then run `wsr start` to begin fresh |
 
-Exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later. The OS frees the lock automatically when the holding process ends. On Linux and other unsupported systems, writing commands fail closed with exit 7 `UNSAFE_LOCK`. Exit 8 `OUTDATED_FORMAT` leaves the state directory untouched (silent on `wsr tick`).
+Exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later. The OS frees the lock automatically when the holding process ends. On Linux and other unsupported systems, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`. Exit 8 `OUTDATED_FORMAT` leaves the state directory untouched (silent on `wsr tick`).
 
 
 ## Model switching & rollout
