@@ -280,11 +280,11 @@ export async function finalizeBlockedOutbox(ctx, { silentBusy = false, includeIn
   }
 }
 
-export async function listDue(ctx) {
+export async function listDue(ctx, { cap = MAX_DUE_RETRIES } = {}) {
   const unblocked = await filterUnblockedOutbox(ctx.dir, ctx.outbox ?? [], ctx.deps);
   const { deadlines, firsts, retries } = selectDue(unblocked, ctx.deps.now(), { checkProjectId: true });
-  const cappedFirsts = firsts.slice(0, MAX_DUE_RETRIES);
-  const rem = Math.max(0, MAX_DUE_RETRIES - cappedFirsts.length);
+  const cappedFirsts = firsts.slice(0, cap);
+  const rem = Math.max(0, cap - cappedFirsts.length);
   return [
     ...deadlines.map(({ ev, dec }) => ({ id: ev.eventId, summary: `deadline e=${ev.eventId} ${ev.typ ?? 'MSG'} to "${ev.target?.name ?? '-'}": ${dec.action === 'history' ? 'history check' : dec.endState}` })),
     ...cappedFirsts.map(({ ev }) => ({ id: ev.eventId, summary: `send e=${ev.eventId} ${ev.typ ?? 'MSG'} to "${ev.target?.name ?? '-'}": attempt 1/${MAX_ATTEMPTS}` })),

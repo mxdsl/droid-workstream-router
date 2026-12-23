@@ -4,19 +4,19 @@ import {
   readJsonOrNull, readOutboxRecord, scanSessionRecords, sessionPath, updateJson, withState,
 } from './state.mjs';
 import {
-  UUID_RE, buildMessage, buildReply, exitOf, normalizeText, runAttempt,
+  UUID_RE, buildMessage, buildReply, exitOf, runAttempt,
 } from './delivery.mjs';
 import { D1_KEYS, HANDOFF_DATA_MAX_BYTES, liveHandoff, readSession, validateD1Value } from './receive.mjs';
 import { verifyModel } from './models.mjs';
 import {
   ASSIGN_UNTIL_MS, MESSAGE_FILE_RULE, OCCUPYING, OPEN_HANDOFF_STATES, REJECTED, WAIT_BRIEF,
-  allRoles, appendQBlock, applyEv, assertNoOpenMainHandoff, assertNotOccupied, bodyTextOf, checkHomePresence, cleanProjectName,
-  cleanTitle, discardOpenHandoffs, endHeldEvents, predecessorReleaseEvOf, predecessorReleaseOk, eqId, fail,
-  findRole, findSeat, findSlot, hasLocalArchiveEvidence, hasOpenHandoff, isArchiveFinal,
-  isDecisiveReply, isEventHeldForSeat, isHeldUnattempted, isMainRole, isMainSwitchUnconfirmed,
+  appendQBlock, applyEv, assertNoOpenMainHandoff, assertNotOccupied, bodyTextOf, checkHomePresence, cleanProjectName,
+  cleanTitle, predecessorReleaseEvOf, predecessorReleaseOk, eqId, fail,
+  findRole, findSeat, findSlot, hasLocalArchiveEvidence, isArchiveFinal,
+  isDecisiveReply, isEventHeldForSeat, isMainSwitchUnconfirmed,
   isPlainObject, keyOf, listHostWorkstreams, lockMain, lockProj, mainAsSeat, mainSwitchBlockers,
-  makeSlotEv, maybeCompleteMainHandoffs, nonEmpty, openHandoffOf, openProjects, putBy, putEv, putRole, putSlot,
-  readConfig, readProject, readSessionInfo, releaseEndMs, requireMain, saveRole, saveSlot,
+  makeSlotEv, maybeCompleteMainHandoffs, openHandoffOf, openProjects, putBy, putEv, putRole, putSlot,
+  readConfig, readProject, readSessionInfo, releaseEndMs, requireMain, saveSlot,
   scanProjects, sendPlannedMainEvent, sendStoredAck, slot8Of, stateOf, stripCopyOf, writeProj,
 } from './project.mjs';
 
@@ -79,7 +79,6 @@ const quoteFileArg = (file, platform = process.platform) => {
   if (safe.test(file)) return file;
   return platform === 'win32' ? `'${file.replace(/'/g, "''")}'` : `'${file.replace(/'/g, "'\\''")}'`;
 };
-const handoffStateOf = (h) => (h.state === 'STARTING' ? 'UNCLEAR' : h.state);
 export const markerOf = (h) => (h?.started ? `[wsr:${h.roleId.slice(0, 8).toLowerCase()}/${h.kind === 'main' ? 'm' : ''}${h.seq}]` : null);
 
 export function handoffCopyLists(seat) {

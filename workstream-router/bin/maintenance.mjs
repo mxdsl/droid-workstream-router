@@ -3,7 +3,7 @@ import {
   StateError, assertCurrentFormat, checkState, readUninstallMark, resolveStateDir, syncCodeVersion,
 } from './state.mjs';
 import {
-  MAX_ATTEMPTS, MAX_DUE_RETRIES, filterUnblockedOutbox, finalizeBlockedOutbox,
+  MAX_DUE_RETRIES, filterUnblockedOutbox, finalizeBlockedOutbox,
   listDue, scanOutbox, selectDue, takeHeldReports,
 } from './delivery.mjs';
 import { ModelError } from './models.mjs';
@@ -22,32 +22,10 @@ import {
 
 export const TICK_BUDGET_MS = 20000;
 
-async function listAllDueOutbox(ctx) {
-  const unblocked = await filterUnblockedOutbox(ctx.dir, ctx.outbox ?? [], ctx.deps);
-  const { deadlines, firsts, retries } = selectDue(unblocked, ctx.deps.now(), { checkProjectId: true });
-  return [
-    ...deadlines.map(({ ev, dec }) => ({
-      id: ev.eventId,
-      summary: `deadline e=${ev.eventId} ${ev.typ ?? 'MSG'} to "${ev.target?.name ?? '-'}": `
-        + `${dec.action === 'history' ? 'history check' : dec.endState}`,
-    })),
-    ...firsts.map(({ ev }) => ({
-      id: ev.eventId,
-      summary: `send e=${ev.eventId} ${ev.typ ?? 'MSG'} to "${ev.target?.name ?? '-'}": `
-        + `attempt 1/${MAX_ATTEMPTS}`,
-    })),
-    ...retries.map(({ ev, dec }) => ({
-      id: ev.eventId,
-      summary: `retry e=${ev.eventId} ${ev.typ ?? 'MSG'} to "${ev.target?.name ?? '-'}": `
-        + `attempt ${dec.attempt}/${MAX_ATTEMPTS}`,
-    })),
-  ];
-}
-
 export async function listDryDueItems(ctx, { cmd }) {
   const d = ctx.deps;
-  const due = cmd === 'uninstall' && d.listDue === listDue
-    ? await listAllDueOutbox(ctx)
+  const due = cmd === 'uninstall'
+    ? await d.listDue(ctx, { cap: Infinity })
     : await d.listDue(ctx);
   const slotDue = await d.listDueSlots(ctx);
   return [...(Array.isArray(due) ? due : []), ...(Array.isArray(slotDue) ? slotDue : [])];

@@ -721,7 +721,7 @@ export function decodeUtf8File(raw, file, makeError = (msg) => new StateError('I
   }
   const utf8Bytes = raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf ? raw.subarray(3) : raw;
   let decoded;
-  try { decoded = new TextDecoder('utf-8', { fatal: true }).decode(utf8Bytes); } catch { fail(); }
+  try { decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(utf8Bytes); } catch { fail(); }
   if (decoded.includes('\u0000')) fail();
   return decoded;
 }

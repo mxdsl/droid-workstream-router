@@ -1,37 +1,41 @@
 # Droid Workstream Router
 
 
-**Let one Factory workstream lead a team of others, and know whether each task arrived.**
+**Let one Factory workstream lead a team of others.**
 
-One workstream becomes the main of a project. It adds other workstreams as team members, gives them work, answers their questions and can hand a role to a fresh session. The router, a Droid plugin with a command-line tool named `wsr`, tracks every step, so you do not have to copy messages between sessions or guess whether one got through.
+You talk to one workstream, the main. It gives tasks to other workstreams, its members, and answers their questions. The router is a Droid plugin that carries the messages between them, so you do not copy text from one session to another.
 
 ```mermaid
-sequenceDiagram
-    actor You
-    participant Main as Main workstream
-    participant Member as Team member
-    You->>Main: /start, then /team custom
-    Main->>Member: Assignment
-    Member-->>Main: Confirmed
-    Main->>Member: Task
-    Member-->>Main: Confirmed
-    Member->>Main: Question
-    Main-->>Member: Confirmed
-    Main->>Member: Answer
-    Member-->>Main: Confirmed
+flowchart BT
+    You(["You"])
+    Main["Main workstream"]
+    subgraph Team["Team members"]
+        direction LR
+        A["Frontend"]
+        B["Tests"]
+        C["Docs"]
+        A ~~~ B ~~~ C
+    end
+    You -->|"goals and decisions"| Main
+    Main -->|"questions and results"| You
+    Main -->|"tasks and answers"| Team
+    Team -->|"questions and results"| Main
 ```
+
+The router records whether an assigned task, a question or an answer was accepted, and sends it again if that confirmation is missing.
 
 ## What you get
 
-- **Confirmed delivery.** The recipient's router confirms each message it accepts. When sender and recipient share a state folder, the recipient records that confirmation directly, without sending a confirmation message. An assignment, its task, a question or an answer that stays unconfirmed is sent again, up to three attempts within an hour, and repeated copies are recognized. If delivery still cannot be proven, the router says so. It works in the background whenever a session in Droid starts, gets a prompt or stops.
-- **A team from a catalog.** Give a member your own task, start from an example task for engineering, security, data or product, or add a workstream you already have.
-- **Questions that reach the right place.** Members ask the main, and the main sees what is still open.
-- **Handoffs to a fresh session.** Move a team seat or the main to a new session together with its open work and questions. The previous session stays responsible until the new one has confirmed and the router has switched the role.
-- **Nothing to host.** Plain Node.js, without npm dependencies or a server of its own. It uses the Factory API and keeps its state in a folder on your computer.
+- **You know what arrived.** Assigned tasks, questions and answers without a confirmation are sent again, up to three attempts within an hour. If delivery cannot be proven, the router says so.
+- **Fewer interruptions.** When both sessions share a state folder, the router usually records the first acceptance there, without an extra confirmation message (ACK). The technical reference names the exceptions.
+- **A ready-made team.** Give a member your own task, pick an example from the catalog, or add a workstream you already have.
+- **Questions in one place.** Members ask the main, and the main sees what is still open.
+- **Fresh sessions without lost work.** Hand a member's role or the main to a new session, together with its open work and questions.
+- **Nothing to host.** Plain Node.js, no npm packages, no server.
 
 ## Install
 
-You need Windows, macOS or Linux, Node.js 18 or newer (on Linux 20.8 or newer) and a Factory API key ([details](#requirements)).
+You need Node.js and a Factory API key ([requirements](#requirements)).
 
 1. Add the marketplace and install the plugin:
 
@@ -40,7 +44,7 @@ You need Windows, macOS or Linux, Node.js 18 or newer (on Linux 20.8 or newer) a
    droid plugin install workstream-router@droid-workstream-router --scope user
    ```
 
-2. Set `FACTORY_API_KEY` as described in [API key](#api-key), then restart the Factory app.
+2. Set `FACTORY_API_KEY` (see [API key](#api-key)), then restart the Factory app.
 
 ## Your first project
 
@@ -52,34 +56,6 @@ Type these in the workstream that should lead:
 
 `/team` without a name lists the [starter catalog](#starter-catalog). Its tasks are concrete examples, such as moving a billing service to Stripe v2, and a member starts on them right away. Read the text in [`templates.json`](workstream-router/catalog/templates.json) first, or tell Droid what to change.
 
-New members start on the main's computer. To include one from another computer, install the router there with the same API key, open a workstream on it and add it with `/team <workstream name>` and its task. For all commands, see [Commands](#commands).
-
-## Requirements
-
-- Windows, macOS or Linux. On other systems, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`.
-- Node.js 18 or newer, on Linux 20.8 or newer (an older version there ends with the same exit 7). No npm install, no dependencies.
-- `FACTORY_API_KEY` in the environment (see [API key](#api-key)). All sessions use the same key.
-- No Git and no per-project configuration for routing. `/start` works in any directory. (Optional background update checks use `git ls-remote` against `github.com`.)
-
-## API key
-
-`wsr` reads the key only from the `FACTORY_API_KEY` environment variable of the process that runs it. Create a key at <https://app.factory.ai/settings/api-keys>, and do not paste it into a chat.
-
-- **Windows:** open "Edit environment variables for your account" and add a user variable named `FACTORY_API_KEY` with your key as its value.
-- **macOS (zsh):** add `export FACTORY_API_KEY='<your key>'` to `~/.zshenv`.
-- **Linux:** add the same line to the file your login shell reads, for example `~/.profile`, and log in again.
-
-Then quit the Factory app completely, open it again, and open new terminals, because running processes keep their old environment. On macOS, a `droid exec` started with a clean environment (`env -i`) does not see variables from `~/.zshenv`, even with `SHELL=/bin/zsh`; pass the variable to such a run directly.
-
-To check, run the line for your shell inside a Droid session. It prints only `set` or `missing`:
-
-- PowerShell: `if ($env:FACTORY_API_KEY) { 'set' } else { 'missing' }`
-- zsh: `[ -n "$FACTORY_API_KEY" ] && echo set || echo missing`
-
-If it still prints `missing`, log out of your computer, log in again, and repeat the check.
-
-Every session that runs `wsr` needs the key: the main and every member, also when they share a computer. Without it, `wsr list`, for example, prints `NO_KEY: FACTORY_API_KEY is not set` and exits 1. If `wsr receive` reports `NO_KEY`, it has sent no ACK; run the same `receive` again once the key is set.
-
 ## Commands
 
 | Slash command | What it does |
@@ -89,7 +65,58 @@ Every session that runs `wsr` needs the key: the main and every member, also whe
 | `/ws-handoff` | Hands an active team seat or the main (`--main`) to a new session started by the router. |
 | `/ws-status` | Shows the project and other workstreams. |
 
-The commands use the `workstream-router` skill, which runs the router CLI. The skill also has the project main run `wsr status` at the start of every turn and has it write each message that begins with `[wsr/1 ` unchanged to a file in the folder printed by `wsr messages` with a file tool, never through a shell string, and run `wsr receive --file <path>`. `wsr tick` silently works off what is due, like the due pass every command makes first, and the next command reports the result once. State lives in `~/.droid-workstream-router`.
+## Requirements
+
+- Windows, macOS or Linux.
+- Node.js 18 or newer (on Linux, 20.8 or newer). No npm install, no dependencies.
+- `FACTORY_API_KEY` in the environment (see [API key](#api-key)).
+- No Git and no per-project configuration for routing. `/start` works in any directory.
+
+## API key
+
+Create a key at <https://app.factory.ai/settings/api-keys>, set it in the `FACTORY_API_KEY` environment variable, and do not paste it into a chat:
+
+- **Windows:** open "Edit environment variables for your account" and add a user variable named `FACTORY_API_KEY` with your key as its value.
+- **macOS (zsh):** add `export FACTORY_API_KEY='<your key>'` to `~/.zshenv`.
+- **Linux:** add the same line to the file your login shell reads, for example `~/.profile`, and log in again.
+
+Then quit the Factory app completely, open it again, and open new terminals. Every session that runs `wsr` needs the key: the main and every member, also when they share a computer. For verification commands and troubleshooting, see [API key details](#api-key-details).
+
+## Technical reference
+
+The starter catalog and API key details come first. Open a group below for everything else.
+
+## Starter catalog
+
+`workstream-router/catalog/templates.json` ships the starter task texts (`wsr team add --template <id>`), with example tasks for engineering, security, data and product. To change one, put an entry with the same `id` into `catalog.json` in the state directory:
+
+```json
+{ "formatVersion": 1, "templates": [{ "id": "migration", "title": "Migration", "text": "Your text" }] }
+```
+
+`custom` has no text: use `--template custom --text-file <path>`. `--text-file` replaces the text for one team member with any template.
+
+## API key details
+
+`wsr` reads the key only from the `FACTORY_API_KEY` environment variable of the process that runs it. Running processes keep their old environment, so quit the Factory app completely, open it again, and open new terminals after setting it. On macOS, a `droid exec` started with a clean environment (`env -i`) does not see variables from `~/.zshenv`, even with `SHELL=/bin/zsh`; pass the variable to such a run directly.
+
+To check, run the line for your shell inside a Droid session. It prints only `set` or `missing`:
+
+- PowerShell: `if ($env:FACTORY_API_KEY) { 'set' } else { 'missing' }`
+- zsh: `[ -n "$FACTORY_API_KEY" ] && echo set || echo missing`
+
+If it still prints `missing`, log out of your computer, log in again, and repeat the check.
+
+Without `FACTORY_API_KEY`, `wsr list`, for example, prints `NO_KEY: FACTORY_API_KEY is not set` and exits 1. If `wsr receive` reports `NO_KEY`, it has sent no ACK; run the same `receive` again once the key is set.
+
+<details>
+<summary>Messages, delivery and updates (confirmations, sending, message files, hooks, update notices, upgrading)</summary>
+
+## Delivery and confirmations
+
+When a router accepts an assignment, a task, a question, an answer or a `wsr send` message from another Droid session, it confirms it. An assignment, its task, a question or an answer that stays unconfirmed is sent again, up to three attempts within an hour, and repeated copies are recognized. A plain `wsr send` message is sent again only when it certainly was not accepted. If delivery still cannot be proven, the router says so. Background sending and confirmation work runs whenever a session in Droid starts, gets a prompt or stops (see [Hooks](#hooks)).
+
+When sender and recipient share a state folder, the recipient normally records that confirmation directly, without sending a confirmation message. Even with a shared state folder, an ACK message is still sent for handoff and main-change messages, for repeated copies, and whenever the sender's record cannot confirm the message (it does not match or cannot be updated, for example during an open main handoff, a closed project or a changed seat). Between separate state folders, the confirmation is an ACK message. A plain `wsr send` from outside a Droid session has no sender session, so its acceptance is not confirmed and no ACK is sent, not even for a repeated copy. The model check (`CHECK`) that the router sends to a session gets no ACK either; the router reads the session's answer instead.
 
 ## Sending messages
 
@@ -125,6 +152,10 @@ Windows PowerShell 5.1 pipes text as ASCII by default, which turns all other cha
 - Handoff record files (`wsr handoff new --file`, `wsr handoff start --file`) are never deleted on use; writing runs sweep regular files directly in `messages/` older than 7 days (once per run, never sweeping the run's own input file).
 - If `messages/` is a symlink, junction, non-directory, or resolves outside the state directory, `wsr messages` exits `7` (`UNSAFE_MESSAGES_DIR`) and deletion/sweep silently do nothing.
 
+## Delivery fallback
+
+`wsr send` first uses the messages endpoint. It falls back to `/droid/execute` in the same attempt, with the same event id, only on HTTP 400, 403, 404, 405 or 501. A timeout (30 s) or a network error has no fallback.
+
 ## Hooks
 
 `workstream-router/.factory-plugin/plugin.json` registers `workstream-router/bin/hook.mjs` for `SessionStart`, `UserPromptSubmit` and `Stop`. On Windows, macOS and Linux, the hook starts a detached `wsr tick` and exits immediately with code 0 and no output; on other platforms it does nothing. `wsr uninstall` writes `uninstalled.json` in the state directory: a tick that read the mark before `wsr uninstall` makes no API call and changes nothing; a tick that started just before the uninstall but reads the mark after it may still do one pass, whose result is kept and reported by the next command.
@@ -145,16 +176,6 @@ When installed from a GitHub-backed Droid plugin marketplace, `wsr status` (with
 - To disable update checks and notices completely, set `WSR_UPDATE_CHECK=off` (also accepts `0`, `false`, or `no`).
 
 
-## Starter catalog
-
-`workstream-router/catalog/templates.json` ships the starter task texts (`wsr team add --template <id>`). To change one, put an entry with the same `id` into `catalog.json` in the state directory:
-
-```json
-{ "formatVersion": 1, "templates": [{ "id": "migration", "title": "Migration", "text": "Your text" }] }
-```
-
-`custom` has no text: use `--template custom --text-file <path>`. `--text-file` replaces the text for one team member with any template.
-
 ## Upgrading from 1.0.0
 
 1. `bin/ws-msg.mjs` and `bin/lib.mjs` are removed; the CLI is now `wsr`. `list`, `status`, and `replies` remain with updated options and the router header, and `send` reads the message from standard input or, via `wsr send <target> --file <path>`, from a file (see [Sending messages](#sending-messages)). Removed commands and options: `broadcast` (with `--match` and `--all`); inline text and `--from` on `send`. Run `wsr messages` to print the message-file directory (`~/.droid-workstream-router/messages`; see [Message files](#message-files)).
@@ -165,13 +186,20 @@ When installed from a GitHub-backed Droid plugin marketplace, `wsr status` (with
 6. Droid fetches 2.x on the next session start (see [Update notices](#update-notices) for immediate manual update commands and the 6-hour freshness cache). After updating, restart every active session so it loads 2.x. To opt out, run `droid plugin uninstall`.
 7. The starter catalog is bundled: `/team` offers the templates from `workstream-router/catalog/templates.json`; pass custom text with `--template custom --text-file <path>`.
 
-## Delivery fallback
+</details>
 
-`wsr send` first uses the messages endpoint. It falls back to `/droid/execute` in the same attempt, with the same event id, only on HTTP 400, 403, 404, 405 or 501. A timeout (30 s) or a network error has no fallback.
+<details>
+<summary>Team and handoffs (other computers, role handoff, main handoff)</summary>
+
+## Members on another computer
+
+New members start on the main's computer. To include one from another computer, install the router there with the same API key, open a workstream on it and add it with `/team <workstream name>` and its task.
 
 ## Role handoff
 
-To hand an active child seat to a new session without losing open work or questions, use `/ws-handoff` in the project main:
+Do not start a handoff until every machine with a team member has installed the update, uses state format `8`, and has restarted all sessions of the project. The router does not check this itself.
+
+To hand an active child seat to a new session without losing open work or questions, use `/ws-handoff` in the project main. For both seat and main handoffs, the previous session stays responsible until the new one has confirmed and the router has switched the role:
 
 1. Run `wsr handoff ask <seat>` in the main to send the request with a passcode and store the copy cut-off.
 2. The predecessor saves its work where a new session can reach it and replies via `wsr send` with the `passcode=` line followed by the 5-field JSON record (`task`, `status`, `work_state_ref`, `evidence_ref`, `next_step`).
@@ -189,6 +217,8 @@ To hand an active child seat to a new session without losing open work or questi
 
 ## Main handoff
 
+Do not start a handoff until every machine with a team member has installed the update, uses state format `8`, and has restarted all sessions of the project. The router does not check this itself.
+
 To move the project main to a fresh session on the same computer, run `/ws-handoff --main` in the current main after writing an 8-field JSON handoff record (`task`, `status`, `work_state_ref`, `evidence_ref`, `next_step`, `project_rules`, `user_questions`, `approvals`, using `none` when nothing applies) and calling `wsr handoff new --main --file <path> [--model <m>] [--replace]`. While a main handoff is open, team membership changes and new child handoffs are refused, and you can cancel before the switch with `wsr handoff abort --main` without HTTP. Once the router-started successor confirms with `wsr handoff confirm <id>`, the main switches atomically in a single state write, notifies the successor with a takeover message, and sends `MAIN_SWITCH` to every active seat. The new main holds messages for unconfirmed seats until they confirm (while still allowing `wsr team release <seat>` in the previous main's name), and the previous main continues accepting late child questions and forwarding them to the new main. Once every active seat has confirmed or been released, the router sends the previous main a completion message so it can archive itself with `wsr archive-self`.
 
 - **Limits:**
@@ -196,24 +226,26 @@ To move the project main to a fresh session on the same computer, run `/ws-hando
   2. **Older child router:** A child running an older router does not follow `MAIN_SWITCH` (`NACK UNKNOWN_TYPE` or exit `5`); it keeps the previous main, the previous main still accepts and forwards its questions, messages from the new main wait, the new main is notified (`did not confirm the main change`), and the seat can be released in the previous main's name with `wsr team release <seat>`.
   3. **Manual archive before completion:** Archiving the previous main manually before the router sends the completion message causes questions from unconfirmed children to hit an archived session and leaves replies to the previous main's open events unprocessed.
 
-## Exit codes
+</details>
 
-| Code | Meaning |
-| --- | --- |
-| 0 | Success or `CONFIRMED` |
-| 1 | Error or `FAILED` |
-| 2 | Wrong call |
-| 3 | No final state yet |
-| 4 | `PROVEN_IN_HISTORY` or `UNVERIFIABLE` |
-| 5 | Newer format or protocol version |
-| 6 | State not writable |
-| 7 | Precondition refused, also `REQUIRES_FORCE`, `CLOSING`, `HANDOFF_OPEN`, `HANDOFF_IN_PROGRESS`, `NO_HANDOFF`, `OPEN_COPIES`, `LOCK_BUSY`, `UNSAFE_LOCK` and `UNSAFE_MESSAGES_DIR` |
-| 8 | Old state format (`OUTDATED_FORMAT`, state formats `2`–`7`); back up `~/.droid-workstream-router` by moving it elsewhere, then run `wsr start` to begin fresh |
+<details>
+<summary>Setup details (requirements, how the commands work)</summary>
 
-Exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later. The OS frees the lock automatically when the holding process ends. On unsupported systems, and on Linux with Node older than 20.8, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`. Exit 8 `OUTDATED_FORMAT` leaves the state directory untouched (silent on `wsr tick`).
+## Requirement details
 
-Limits of the lock on Linux: it is an abstract Unix socket, which belongs to one network namespace. Containers with their own network namespace do not see each other's lock, so never let them share a state directory. The lock also works only on one computer and is named after the real path of the state directory: do not use one state directory from several computers over a network file system, or under two paths through a bind mount. Any local user can take the name of the socket and so block `wsr` with `LOCK_BUSY`; this gives no access to the state.
+- Windows, macOS or Linux. On other systems, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`.
+- Node.js 18 or newer, on Linux 20.8 or newer (an older version there ends with the same exit 7). Plain Node.js, without npm dependencies or a server of its own; it uses the Factory API and keeps its state in a folder on your computer (`~/.droid-workstream-router`).
+- All sessions use the same `FACTORY_API_KEY`.
+- Optional background update checks use `git ls-remote` against `github.com`.
 
+## How the commands work
+
+The slash commands use the `workstream-router` skill, which runs the router's command-line tool named `wsr`. The skill also has the project main run `wsr status` at the start of every turn and has it write each message that begins with `[wsr/1 ` unchanged to a file in the folder printed by `wsr messages` with a file tool, never through a shell string, and run `wsr receive --file <path>`. `wsr tick` silently works off what is due, like the due pass every command makes first, and the next command reports the result once. State lives in `~/.droid-workstream-router`.
+
+</details>
+
+<details>
+<summary>State, models and safety (model switching, state format, rollback, trust boundary)</summary>
 
 ## Model switching & rollout
 
@@ -228,20 +260,7 @@ When the main workstream of an open project is archived, the next `wsr tick` on 
 - **Machine boundary:** Closing state is local to the project host. Child `wsr question` and `wsr model set` calls run on another machine do not see the local closing state; a remote child sees `NO_MAIN` from `wsr question` only after it processes its `RELEASE`.
 - **Unblocked and legacy deliveries:** Free `wsr send` messages without a project record `projectId: "-"` and are not blocked. Any open outbox entry whose `projectId` is neither `"-"` nor a valid UUID ends on the next run as `FAILED(LEGACY_ENTRY)` without a delivery attempt.
 - **`model set` target classification:** For a target session that has no active local project seat when `wsr model set` starts, the initial `PATCH` runs without the OS lock and can still go out if the target joins a closing project between classification and `PATCH`. For foreign targets, the subsequent `CHECK` always re-classifies under the OS lock (when a state directory exists) and is still blocked with `CLOSING`.
-- **State format `8`:** This release reads and writes only state format version `8`. Older state directories with format versions `2`–`7` are rejected immediately with exit `8` (`OUTDATED_FORMAT`) without touching any file or running HTTP/Git; back up `~/.droid-workstream-router` by moving it elsewhere and run `wsr start` to begin fresh. Unknown or newer format versions exit `5`.
-- **Upgrading to 2.8.0 (state format `8`):** Format `8` rejects format `7` (including 2.7.0 state) with exit `8` (`OUTDATED_FORMAT`) with no migration. A 2.7.0 session that is still running would otherwise write format `7` state again, and `wsr start` would then exit `8`.
-  1. Stop router activity (no sends; wait until `wsr status` shows no open events).
-  2. Update the plugin on every machine.
-  3. Restart all active sessions.
-  4. Move the state folder (`~/.droid-workstream-router`) aside as a backup.
-  5. Run `wsr start` and set up the team again.
-- **Rollout (format version 7, 2.7.0):**
-  1. **Pause outbound router commands:** Before updating, start no new router commands that send or answer anything. Only `wsr receive` for incoming messages and `wsr status` keep running until `wsr status` shows no open entries.
-  2. **Drain open outbox entries:** Wait until `wsr status` on every affected host shows no open outbox entries. Any entry without a valid `projectId` left open from 2.6 will be closed as `FAILED(LEGACY_ENTRY)` on the first 2.7.0 run without a delivery attempt.
-  3. **Update the plugin:** Update on every machine running a project member.
-  4. **Restart all active sessions:** Restart every active session on both machines so each loads 2.7.0. Already-running 2.6 sessions can still read format `7` and do **not** fail closed with exit `5`; until restarted, they continue running and may write legacy outbox entries without `projectId`.
-  5. **Verify and resume:** Verify `format.json` has `formatVersion` `7` and no `wsr.mjs` process from an older plugin directory is running (Windows: `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*wsr.mjs*' }`, macOS: `ps -axo pid,command | grep wsr.mjs`), then resume sending. Do not run `/ws-handoff --main` (or seat handoffs) until every machine with a team member has updated and restarted all project sessions. The router does not verify this operating condition itself.
-  6. **Rollback:** Before a release ships, revert the PR on `main`. After a release, revert and ship a patch release; 2.6 reads format `7` and `"-"` and ignores `messages/` (deleted message files and `LEGACY_ENTRY`-closed events are not restored).
+- **State format `8`:** This release reads and writes only state format version `8`. Older state directories with format versions `2`–`7` are rejected immediately with exit `8` (`OUTDATED_FORMAT`) without touching any file or running HTTP/Git; first update the plugin on every machine and restart all active sessions, because a running older session can write the old format again. Then back up `~/.droid-workstream-router` by moving it elsewhere and run `wsr start` to begin fresh. Unknown or newer format versions exit `5`.
 - **Update boundary:** An already-running `wsr team add`, `wsr team continue`, or `wsr model set` during an update can still send one `PATCH`, plus (for foreign targets) one `CHECK` delivery (up to two HTTP requests on `/messages` -> `/droid/execute` fallback) and read requests. `team add` and `team continue` then exit `5`, while `model set` may still exit `0` (exit `5` is not a reliable signal). **Recommendation:** Do not update while `team add`, `team continue`, or `model set` is running.
 - **State restore:** Stop running router processes before restoring `~/.droid-workstream-router`.
 
@@ -255,6 +274,32 @@ Revert the squash commit of the pull request that added the plugin, or run `wsr 
 - The router does not authenticate senders and grants no rights. A router header typed into a chat has no more rights than the user's own prompt.
 - Keys are never printed, and error texts are cleaned before output.
 - Authenticating senders is not part of this version.
+
+
+</details>
+
+<details>
+<summary>Exit codes</summary>
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success or `CONFIRMED` |
+| 1 | Error or `FAILED` |
+| 2 | Wrong call |
+| 3 | No final state yet |
+| 4 | `PROVEN_IN_HISTORY` or `UNVERIFIABLE` |
+| 5 | Newer format or protocol version |
+| 6 | State not writable |
+| 7 | Precondition refused, also `REQUIRES_FORCE`, `CLOSING`, `HANDOFF_OPEN`, `HANDOFF_IN_PROGRESS`, `NO_HANDOFF`, `OPEN_COPIES`, `LOCK_BUSY`, `UNSAFE_LOCK` and `UNSAFE_MESSAGES_DIR` |
+| 8 | Old state format (`OUTDATED_FORMAT`, state formats `2`–`7`); update the plugin on every machine and restart all active sessions, then back up `~/.droid-workstream-router` by moving it elsewhere and run `wsr start` to begin fresh |
+
+Exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later. The OS frees the lock automatically when the holding process ends. On unsupported systems, and on Linux with Node older than 20.8, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`. Exit 8 `OUTDATED_FORMAT` leaves the state directory untouched (silent on `wsr tick`).
+
+Limits of the lock on Linux: it is an abstract Unix socket, which belongs to one network namespace. Containers with their own network namespace do not see each other's lock, so never let them share a state directory. The lock also works only on one computer and is named after the real path of the state directory: do not use one state directory from several computers over a network file system, or under two paths through a bind mount. Any local user can take the name of the socket and so block `wsr` with `LOCK_BUSY`; this gives no access to the state.
+
+</details>
 
 ## License
 

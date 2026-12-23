@@ -1,8 +1,8 @@
 import { constants as fsConstants } from 'node:fs';
 import { RestError } from './rest.mjs';
 import {
-  FORMAT_VERSION, STATE_DIR_NAME, StateError, checkStateDir, isProjectLocked, pathMod,
-  readJsonOrNull, readProjectRecord, scanProjectRecords, withState, writeJsonAtomic,
+  STATE_DIR_NAME, StateError, checkStateDir, isProjectLocked, pathMod,
+  readProjectRecord, scanProjectRecords, withState, writeJsonAtomic,
 } from './state.mjs';
 import { buildMessage, extractMessages, msgText } from './delivery.mjs';
 

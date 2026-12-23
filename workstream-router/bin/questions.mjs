@@ -1,10 +1,10 @@
 import { redact } from './rest.mjs';
-import { FORMAT_VERSION, StateError, UsageError, isProjectLocked, withState } from './state.mjs';
-import { UUID_RE, buildMessage, buildReply, exitOf, normalizeText, parseHeader, runAttempt } from './delivery.mjs';
+import { FORMAT_VERSION, UsageError, isProjectLocked, withState } from './state.mjs';
+import { UUID_RE, buildMessage, buildReply, parseHeader, runAttempt } from './delivery.mjs';
 import { confirmLocally, readSession } from './receive.mjs';
 import {
-  REJECTED, SLOT8_RE, appendQBlock, assertNoHandoff, eqId, fail, findSlot, isEventHeldForSeat,
-  isMainOrPrev, isMainSwitchUnconfirmed, keyOf, lockMain, lockProj, mainAsSeat, makeSlotEv,
+  SLOT8_RE, appendQBlock, assertNoHandoff, eqId, fail, findSlot, isEventHeldForSeat,
+  isMainOrPrev, keyOf, lockMain, lockProj, mainAsSeat, makeSlotEv,
   putBy, putEv, putRole, readProject, requireMain, saveSlot, sendPlannedMainEvent, sendStoredAck,
   slot8Of, stateOf, writeProj,
 } from './project.mjs';

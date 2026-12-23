@@ -5,19 +5,19 @@ import {
   pathMod, readJsonOrNull, sessionPath, updateJson, withState,
 } from './state.mjs';
 import {
-  DEADLINE_MS, MAX_ATTEMPTS, MAX_DUE_RETRIES, UUID_RE, buildReply, checkHistory, decide, exitOf,
+  MAX_ATTEMPTS, MAX_DUE_RETRIES, UUID_RE, buildReply, checkHistory, decide, exitOf,
   filterUnblockedOutbox, normalizeText, recordReply, runAttempt, selectDue, sendOne,
 } from './delivery.mjs';
 import { HANDOFF_DATA_MAX_BYTES, findActiveMainProject, matchesSenderRecord, parseIncoming, presentMessage, readSession } from './receive.mjs';
 import { POLL_LIMIT_MS, buildCheck, readCheckAnswer, restCause, verifyModel } from './models.mjs';
 import {
-  ASSIGN_UNTIL_MS, CLOSED_OK, CONT_STATES, REJECTED, WAIT_BRIEF, allRoles, applyEv, assertNoHandoff,
+  ASSIGN_UNTIL_MS, CLOSED_OK, CONT_STATES, REJECTED, WAIT_BRIEF, allRoles, applyEv,
   assertNoOpenMainHandoff, assertNotOccupied, assignDeadlineMs, checkOwnership, cleanProjectName,
   cleanTitle, discardOpenHandoffs, endHeldEvents, eqId, fail, findRole, findSeat, findSlot,
-  isDecisiveReply, isEventHeldForSeat, isHeldUnattempted, isMainOrPrev, isMainRole,
+  isDecisiveReply, isEventHeldForSeat, isMainOrPrev, isMainRole,
   isMainSwitchUnconfirmed, isPlainObject, isUnresolvedCopy, keyOf, listHostWorkstreams, lockMain,
   lockProj, makeSlotEv, maybeCompleteMainHandoffs, nonEmpty, openCopiesOf, openHandoffOf, openProjects, putEv,
-  putRole, putSlot, readProject, readSessionHost, readSessionInfo, requireMain, saveRole, saveSlot,
+  putRole, putSlot, readProject, readSessionHost, requireMain, saveRole, saveSlot,
   scanProjects, slot8Of, stateOf, writeProj,
 } from './project.mjs';
 import {
