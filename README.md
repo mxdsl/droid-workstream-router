@@ -1,23 +1,65 @@
 # Droid Workstream Router
 
 
-The router lets one Factory workstream lead a project: it adds other workstreams as team members, hands them work and routes messages and questions between them. It is a Droid plugin with a command-line tool, `wsr`.
+**Let one Factory workstream lead a team of others, and know whether each task arrived.**
 
-## Requirements
+One workstream becomes the main of a project. It adds other workstreams as team members, gives them work, answers their questions and can hand a role to a fresh session. The router, a Droid plugin with a command-line tool named `wsr`, tracks every step, so you do not have to copy messages between sessions or guess whether one got through.
 
-- Windows and macOS only. On Linux and other unsupported systems, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`.
-- Node.js 18 or newer. No npm install, no dependencies.
-- `FACTORY_API_KEY` in the environment (see [API key](#api-key)). All sessions use the same key.
-- No Git and no per-project configuration for routing. `/start` works in any directory. (Optional background update checks use `git ls-remote` against `github.com`.)
+```mermaid
+sequenceDiagram
+    actor You
+    participant Main as Main workstream
+    participant Member as Team member
+    You->>Main: /start, then /team custom
+    Main->>Member: Assignment
+    Member-->>Main: Confirmed
+    Main->>Member: Task
+    Member-->>Main: Confirmed
+    Member->>Main: Question
+    Main-->>Member: Confirmed
+    Main->>Member: Answer
+    Member-->>Main: Confirmed
+```
+
+## What you get
+
+- **Confirmed delivery.** The recipient's router confirms each message it accepts. When sender and recipient share a state folder, the recipient records that confirmation directly, without sending a confirmation message. An assignment, its task, a question or an answer that stays unconfirmed is sent again, up to three attempts within an hour, and repeated copies are recognized. If delivery still cannot be proven, the router says so. It works in the background whenever a session in Droid starts, gets a prompt or stops.
+- **A team from a catalog.** Give a member your own task, start from an example task for engineering, security, data or product, or add a workstream you already have.
+- **Questions that reach the right place.** Members ask the main, and the main sees what is still open.
+- **Handoffs to a fresh session.** Move a team seat or the main to a new session together with its open work and questions. The previous session stays responsible until the new one has confirmed and the router has switched the role.
+- **Nothing to host.** Plain Node.js, without npm dependencies or a server of its own. It uses the Factory API and keeps its state in a folder on your computer.
 
 ## Install
 
-The repository is a plugin marketplace named `droid-workstream-router` with one plugin, `workstream-router`:
+You need Windows, macOS or Linux, Node.js 18 or newer (on Linux 20.8 or newer) and a Factory API key ([details](#requirements)).
 
-```sh
-droid plugin marketplace add mxdsl/droid-workstream-router
-droid plugin install workstream-router@droid-workstream-router --scope user
-```
+1. Add the marketplace and install the plugin:
+
+   ```sh
+   droid plugin marketplace add mxdsl/droid-workstream-router
+   droid plugin install workstream-router@droid-workstream-router --scope user
+   ```
+
+2. Set `FACTORY_API_KEY` as described in [API key](#api-key), then restart the Factory app.
+
+## Your first project
+
+Type these in the workstream that should lead:
+
+1. `/start` makes it the main of a new project.
+2. `/team custom Find and fix the flaky tests in this repository` adds a member with that task. Replace the text with your own. Droid asks which models to use, then the member starts working.
+3. `/ws-status` shows open messages and your other workstreams.
+
+`/team` without a name lists the [starter catalog](#starter-catalog). Its tasks are concrete examples, such as moving a billing service to Stripe v2, and a member starts on them right away. Read the text in [`templates.json`](workstream-router/catalog/templates.json) first, or tell Droid what to change.
+
+New members start on the main's computer. To include one from another computer, install the router there with the same API key, open a workstream on it and add it with `/team <workstream name>` and its task. For all commands, see [Commands](#commands).
+
+## Requirements
+
+- Windows, macOS or Linux. On other systems, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`.
+- Node.js 18 or newer, on Linux 20.8 or newer (an older version there ends with the same exit 7). No npm install, no dependencies.
+- `FACTORY_API_KEY` in the environment (see [API key](#api-key)). All sessions use the same key.
+- No Git and no per-project configuration for routing. `/start` works in any directory. (Optional background update checks use `git ls-remote` against `github.com`.)
 
 ## API key
 
@@ -25,6 +67,7 @@ droid plugin install workstream-router@droid-workstream-router --scope user
 
 - **Windows:** open "Edit environment variables for your account" and add a user variable named `FACTORY_API_KEY` with your key as its value.
 - **macOS (zsh):** add `export FACTORY_API_KEY='<your key>'` to `~/.zshenv`.
+- **Linux:** add the same line to the file your login shell reads, for example `~/.profile`, and log in again.
 
 Then quit the Factory app completely, open it again, and open new terminals, because running processes keep their old environment. On macOS, a `droid exec` started with a clean environment (`env -i`) does not see variables from `~/.zshenv`, even with `SHELL=/bin/zsh`; pass the variable to such a run directly.
 
@@ -48,18 +91,43 @@ Every session that runs `wsr` needs the key: the main and every member, also whe
 
 The commands use the `workstream-router` skill, which runs the router CLI. The skill also has the project main run `wsr status` at the start of every turn and has it write each message that begins with `[wsr/1 ` unchanged to a file in the folder printed by `wsr messages` with a file tool, never through a shell string, and run `wsr receive --file <path>`. `wsr tick` silently works off what is due, like the due pass every command makes first, and the next command reports the result once. State lives in `~/.droid-workstream-router`.
 
+## Sending messages
+
+`wsr send <target> -` reads the message from standard input, so no message file is needed. In a member's session, `main` as target is the main of its project, whatever the titles are. Use a form in which the shell leaves the text alone.
+
+bash, zsh or sh, with random characters for `<random>`:
+
+```bash
+wsr send <target> - <<'WSR_<random>'
+<text>
+WSR_<random>
+```
+
+Windows PowerShell 5.1 or PowerShell 7:
+
+```powershell
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+@'
+wsr-check: é€漢 \\
+<text>
+'@ | wsr send <target> -
+```
+
+Windows PowerShell 5.1 pipes text as ASCII by default, which turns all other characters into `?`. On Windows, `wsr send <target> -`, `wsr question -` and `wsr answer <id> --source <...> -` therefore require the `wsr-check` line, remove it from the text, and send nothing if it is missing or damaged. This also applies to Git Bash on Windows, where the line comes first in the bash form; if Git Bash was started in a way that changes backslashes, the text is refused and `--file` is the way out. WSL counts as Linux and needs no such line. `wsr send <target> --file <path>` still works, for example for text with a line that starts with `'@`. Text given directly as an argument is refused, because the shell can change it.
+
 ## Message files
 
 `wsr messages` prints `~/.droid-workstream-router/messages` (creating the folder with mode `0700` unless `--dry` is passed; `--json` outputs `{"messagesDir":"<path>"}`).
 
 - Name every file in that folder using the first 8 characters of your session id and a random part (for example `<sid8>-<rand>.txt`); never overwrite an existing file, and use one file per target.
-- Consumed message files directly inside `messages/` (`wsr send --file`, `wsr receive --file`, `wsr question --file`, `wsr answer --file`, and `wsr team add --text-file` on exit 0) are deleted automatically after the command stores or completes them.
+- Files directly inside `messages/` are deleted automatically once the command has used them. This depends on the command's own result; results of other messages reported in the same run do not count, even if they change the exit code. `wsr send --file`, `wsr question --file` and `wsr answer --file` delete the file when their own result is 0 or 3, `wsr team add --text-file` when it is 0, and `wsr receive --file` when the message was consumed.
+- If the first send attempt made by `wsr answer` itself is rejected (`FAILED(AUTH)` or `FAILED(NO_ACCESS)`), the question reopens and the `--file` input is kept, so you can answer again. A held answer (exit 3, sent later) stays locked even if that later send is rejected.
 - Handoff record files (`wsr handoff new --file`, `wsr handoff start --file`) are never deleted on use; writing runs sweep regular files directly in `messages/` older than 7 days (once per run, never sweeping the run's own input file).
 - If `messages/` is a symlink, junction, non-directory, or resolves outside the state directory, `wsr messages` exits `7` (`UNSAFE_MESSAGES_DIR`) and deletion/sweep silently do nothing.
 
 ## Hooks
 
-`workstream-router/.factory-plugin/plugin.json` registers `workstream-router/bin/hook.mjs` for `SessionStart`, `UserPromptSubmit` and `Stop`. On Windows and macOS, the hook starts a detached `wsr tick` and exits immediately with code 0 and no output; on other platforms it does nothing. `wsr uninstall` writes `uninstalled.json` in the state directory: a tick that read the mark before `wsr uninstall` makes no API call and changes nothing; a tick that started just before the uninstall but reads the mark after it may still do one pass, whose result is kept and reported by the next command.
+`workstream-router/.factory-plugin/plugin.json` registers `workstream-router/bin/hook.mjs` for `SessionStart`, `UserPromptSubmit` and `Stop`. On Windows, macOS and Linux, the hook starts a detached `wsr tick` and exits immediately with code 0 and no output; on other platforms it does nothing. `wsr uninstall` writes `uninstalled.json` in the state directory: a tick that read the mark before `wsr uninstall` makes no API call and changes nothing; a tick that started just before the uninstall but reads the mark after it may still do one pass, whose result is kept and reported by the next command.
 
 ## Update notices
 
@@ -89,9 +157,9 @@ When installed from a GitHub-backed Droid plugin marketplace, `wsr status` (with
 
 ## Upgrading from 1.0.0
 
-1. `bin/ws-msg.mjs` and `bin/lib.mjs` are removed; the CLI is now `wsr`. `list`, `status`, and `replies` remain with updated options and the router header, and `send` requires a message file via `wsr send <target> --file <path>`. Removed commands and options: `broadcast` (with `--match` and `--all`); inline text, stdin (`-`), and `--from` on `send`. Run `wsr messages` to print the message-file directory (`~/.droid-workstream-router/messages`; see [Message files](#message-files)).
+1. `bin/ws-msg.mjs` and `bin/lib.mjs` are removed; the CLI is now `wsr`. `list`, `status`, and `replies` remain with updated options and the router header, and `send` reads the message from standard input or, via `wsr send <target> --file <path>`, from a file (see [Sending messages](#sending-messages)). Removed commands and options: `broadcast` (with `--match` and `--all`); inline text and `--from` on `send`. Run `wsr messages` to print the message-file directory (`~/.droid-workstream-router/messages`; see [Message files](#message-files)).
 2. Slash commands are `/start`, `/team`, `/ws-handoff`, and `/ws-status`; `/route` has been removed.
-3. Three hooks (`SessionStart`, `UserPromptSubmit`, `Stop`) run `node bin/hook.mjs` with a 5 s timeout; on Windows and macOS the hook starts a detached `wsr tick` and exits immediately, and on other platforms it does nothing.
+3. Three hooks (`SessionStart`, `UserPromptSubmit`, `Stop`) run `node bin/hook.mjs` with a 5 s timeout; on Windows, macOS and Linux the hook starts a detached `wsr tick` and exits immediately, and on other platforms it does nothing.
 4. `FACTORY_API_KEY` must be set in the environment; 2.x no longer reads `WS_ROUTER_ENV_FILE` or `--env-file`.
 5. State is stored in `~/.droid-workstream-router` and created by the first command; 1.0.0 had no local state, so nothing needs to be migrated.
 6. Droid fetches 2.x on the next session start (see [Update notices](#update-notices) for immediate manual update commands and the 6-hour freshness cache). After updating, restart every active session so it loads 2.x. To opt out, run `droid plugin uninstall`.
@@ -142,7 +210,9 @@ To move the project main to a fresh session on the same computer, run `/ws-hando
 | 7 | Precondition refused, also `REQUIRES_FORCE`, `CLOSING`, `HANDOFF_OPEN`, `HANDOFF_IN_PROGRESS`, `NO_HANDOFF`, `OPEN_COPIES`, `LOCK_BUSY`, `UNSAFE_LOCK` and `UNSAFE_MESSAGES_DIR` |
 | 8 | Old state format (`OUTDATED_FORMAT`, state formats `2`–`7`); back up `~/.droid-workstream-router` by moving it elsewhere, then run `wsr start` to begin fresh |
 
-Exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later. The OS frees the lock automatically when the holding process ends. On Linux and other unsupported systems, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`. Exit 8 `OUTDATED_FORMAT` leaves the state directory untouched (silent on `wsr tick`).
+Exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later. The OS frees the lock automatically when the holding process ends. On unsupported systems, and on Linux with Node older than 20.8, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`. Exit 8 `OUTDATED_FORMAT` leaves the state directory untouched (silent on `wsr tick`).
+
+Limits of the lock on Linux: it is an abstract Unix socket, which belongs to one network namespace. Containers with their own network namespace do not see each other's lock, so never let them share a state directory. The lock also works only on one computer and is named after the real path of the state directory: do not use one state directory from several computers over a network file system, or under two paths through a bind mount. Any local user can take the name of the socket and so block `wsr` with `LOCK_BUSY`; this gives no access to the state.
 
 
 ## Model switching & rollout
@@ -156,7 +226,7 @@ When the main workstream of an open project is archived, the next `wsr tick` on 
 
 - **Restoring an archived main:** Unarchiving the main session after the closing decision does not undo closing. The project stays closing (`CLOSING`) or `CLOSED`; start a new project with `/start`.
 - **Machine boundary:** Closing state is local to the project host. Child `wsr question` and `wsr model set` calls run on another machine do not see the local closing state; a remote child sees `NO_MAIN` from `wsr question` only after it processes its `RELEASE`.
-- **Unblocked and legacy deliveries:** Free `wsr send --file <path>` messages without a project record `projectId: "-"` and are not blocked. Any open outbox entry whose `projectId` is neither `"-"` nor a valid UUID ends on the next run as `FAILED(LEGACY_ENTRY)` without a delivery attempt.
+- **Unblocked and legacy deliveries:** Free `wsr send` messages without a project record `projectId: "-"` and are not blocked. Any open outbox entry whose `projectId` is neither `"-"` nor a valid UUID ends on the next run as `FAILED(LEGACY_ENTRY)` without a delivery attempt.
 - **`model set` target classification:** For a target session that has no active local project seat when `wsr model set` starts, the initial `PATCH` runs without the OS lock and can still go out if the target joins a closing project between classification and `PATCH`. For foreign targets, the subsequent `CHECK` always re-classifies under the OS lock (when a state directory exists) and is still blocked with `CLOSING`.
 - **State format `8`:** This release reads and writes only state format version `8`. Older state directories with format versions `2`–`7` are rejected immediately with exit `8` (`OUTDATED_FORMAT`) without touching any file or running HTTP/Git; back up `~/.droid-workstream-router` by moving it elsewhere and run `wsr start` to begin fresh. Unknown or newer format versions exit `5`.
 - **Upgrading to 2.8.0 (state format `8`):** Format `8` rejects format `7` (including 2.7.0 state) with exit `8` (`OUTDATED_FORMAT`) with no migration. A 2.7.0 session that is still running would otherwise write format `7` state again, and `wsr start` would then exit `8`.

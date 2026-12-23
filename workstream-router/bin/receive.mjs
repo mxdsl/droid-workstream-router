@@ -1,6 +1,6 @@
 import { UNSAFE_CHAR_RE } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, outboxEventPath, readJsonOrNull, readProjectRecord,
+  FORMAT_VERSION, StateError, outboxEventPath, readJsonOrNull, readOutboxRecord, readProjectRecord,
   readSessionRecord, scanProjectRecords, sessionPath, updateJson, withState, writeJsonAtomic,
 } from './state.mjs';
 import { UUID_RE, applyReply, buildMessage, buildReply, exitOf, normalizeText, parseHeader, runAttempt, scanOutbox } from './delivery.mjs';
@@ -154,6 +154,23 @@ const findKey = (obj, key) => {
   return k !== undefined ? obj[k] : undefined;
 };
 
+// Older versions may still store other case spellings, so read the max across all spellings and collapse on write.
+const maxHandoffSeq = (seqMap, key) => {
+  if (!isObj(seqMap)) return undefined;
+  const lo = key.toLowerCase();
+  let best;
+  for (const [k, v] of Object.entries(seqMap)) {
+    if (k.toLowerCase() === lo && Number.isSafeInteger(v) && v >= 1 && (best === undefined || v > best)) best = v;
+  }
+  return best;
+};
+const mergeHandoffSeq = (seqMap, key, val) => {
+  const lo = key.toLowerCase();
+  const entries = isObj(seqMap) ? Object.entries(seqMap).filter(([k]) => k.toLowerCase() !== lo) : [];
+  entries.push([lo, val]);
+  return Object.fromEntries(entries);
+};
+
 const isPrevMainOf = (m, sid) => Array.isArray(m?.previousMains) && m.previousMains.some((v) => eqId(v, sid));
 const matchRole = (b, msg) => b && msg.projectId !== '-' && msg.from !== '-' && msg.roleId !== '-'
   && eqId(b.projectId, msg.projectId) && eqId(b.mainSessionId, msg.from) && eqId(b.roleId, msg.roleId);
@@ -193,7 +210,7 @@ function evaluateMessage(msg, session, activeProject, now, ownId, targetProj = n
         );
       if (!validMainOffer) return { action: 'nack', reason: 'UNASSIGNED' };
     }
-    const seqKey = `${msg.projectId}/${msg.roleId}`, prevSeq = findKey(session?.handoffSeq, seqKey);
+    const seqKey = `${msg.projectId}/${msg.roleId}`.toLowerCase(), prevSeq = maxHandoffSeq(session?.handoffSeq, seqKey);
     if (prevSeq !== undefined && info.seq <= prevSeq) return { action: 'nack', reason: 'STALE' };
     return {
       action: 'accept', handoffSeqKey: seqKey, handoffSeqVal: info.seq,
@@ -211,16 +228,17 @@ function evaluateMessage(msg, session, activeProject, now, ownId, targetProj = n
   }
   if (msg.typ === 'MAIN_SWITCH') {
     const m = session?.membership, info = parseMainSwitchLine(msg.text);
-    if (!m || !info) return { action: 'nack', reason: 'UNASSIGNED' };
-    if (matchRole(m, msg) && !eqId(info.newMain, msg.from) && !isPrevMainOf(m, info.newMain)) {
-      const prev = Array.isArray(m.previousMains) ? m.previousMains : [];
+    const base = m ?? (liveU?.phase === 'CONFIRMED' && !liveU.kind ? memberFrom(liveU) : null);
+    if (!base || !info) return { action: 'nack', reason: 'UNASSIGNED' };
+    if (matchRole(base, msg) && !eqId(info.newMain, msg.from) && !isPrevMainOf(base, info.newMain)) {
+      const prev = Array.isArray(base.previousMains) ? base.previousMains : [];
       const previousMains = prev.some((v) => eqId(v, msg.from)) ? prev : [...prev, msg.from];
       return {
-        action: 'accept', mainSwitch: info, replyTo: info.newMain,
-        membership: { ...m, mainSessionId: info.newMain, mainHost: info.mainHost, previousMains, mainSwitchId: info.handoffId },
+        action: 'accept', mainSwitch: info, replyTo: info.newMain, ...(m ? {} : { clearHandoff: true }),
+        membership: { ...base, mainSessionId: info.newMain, mainHost: info.mainHost, previousMains, mainSwitchId: info.handoffId },
       };
     }
-    if (eqId(m.projectId, msg.projectId) && eqId(m.roleId, msg.roleId)
+    if (m && eqId(m.projectId, msg.projectId) && eqId(m.roleId, msg.roleId)
       && eqId(m.mainSessionId, info.newMain) && isPrevMainOf(m, msg.from) && eqId(m.mainSwitchId, info.handoffId)) {
       return { action: 'accept', mainSwitch: info, mainSwitchRepeat: true, replyTo: info.newMain };
     }
@@ -241,7 +259,7 @@ function evaluateMessage(msg, session, activeProject, now, ownId, targetProj = n
   return { action: 'nack', reason: 'UNKNOWN_TYPE' };
 }
 
-function presentMessage(msg, dec, out, safeText) {
+export function presentMessage(msg, dec, out, safeText) {
   if (msg.typ === 'HANDOFF' && dec?.handoff) {
     out(safeText(`receive: HANDOFF e=${msg.eventId} project="${dec.handoff.projectName}" role=${dec.handoff.roleId}: waiting for the handoff record`));
     return;
@@ -336,6 +354,15 @@ async function handleReply(ctx, reply, { out, safeText, formatEventLine }) {
   return { exit: 0, consumed: false };
 }
 
+async function settleHandoffOk(sdir, okIds, d) {
+  for (const id of Array.isArray(okIds) ? okIds : []) {
+    if (typeof id !== 'string' || !UUID_RE.test(id)) continue;
+    const ev = await readOutboxRecord(sdir, id, d);
+    if (!ev || ev.endState) continue;
+    await applyReply(sdir, id, { typ: 'ACK', reason: null }, d);
+  }
+}
+
 async function redirectOpenQuestions(sdir, m, ownId, newMain, now, d) {
   const redirected = [];
   const events = await scanOutbox(sdir, d);
@@ -374,6 +401,30 @@ function mainSwitchDupTarget(parsed, sess) {
   if (parsed.typ !== 'MAIN_SWITCH') return null;
   const m = sess?.membership, info = parseMainSwitchLine(parsed.text);
   return m && info && eqId(info.newMain, m.mainSessionId) && eqId(info.handoffId, m.mainSwitchId) ? { m, info } : null;
+}
+
+export function matchesSenderRecord(ev, parsed, ownId) {
+  const hdr = ev && ev.typ === parsed.typ && (!ev.endState || ev.endState === 'CONFIRMED')
+    && eqId(ev.eventId, parsed.eventId) && eqId(ev.target?.sessionId, ownId) ? parseHeader(ev.header) : null;
+  return Boolean(hdr?.kind === 'msg' && hdr.typ === parsed.typ && eqId(hdr.eventId, parsed.eventId)
+    && eqId(hdr.target, ownId) && eqId(hdr.from, parsed.from) && eqId(hdr.projectId, parsed.projectId)
+    && eqId(hdr.roleId, parsed.roleId) && hdr.len === parsed.len && hdr.sha === parsed.sha);
+}
+
+// Only for a first acceptance: the ledger keeps no length or checksum, so a repeat cannot prove which text was accepted.
+export async function confirmLocally(ctx, io) {
+  const { parsed, dir, ownId, deps: d } = ctx;
+  if (parsed.typ !== 'MSG' && parsed.typ !== 'QUESTION') return ctx.confirmSeat ? ctx.confirmSeat(ctx, io) : false;
+  try {
+    if (!matchesSenderRecord(await readOutboxRecord(dir, parsed.eventId, d), parsed, ownId)) return false;
+    // Check without the lock so a mismatch never waits; re-check under the lock before writing.
+    return await withState(ctx.argv, d, async ({ dir: sdir }) => {
+      if (!matchesSenderRecord(await readOutboxRecord(sdir, parsed.eventId, d), parsed, ownId)) return false;
+      return Boolean(await applyReply(sdir, parsed.eventId, { typ: 'ACK', reason: null }, d));
+    });
+  } catch {
+    return false;
+  }
 }
 
 export async function runReceive(ctx, io) {
@@ -438,17 +489,21 @@ export async function runReceive(ctx, io) {
     const replyTarget = dec.replyTo ?? parsed.from;
     const finalAck = replyTarget === ackTarget ? ack
       : (replyTarget !== '-' ? buildReply({ typ: 'ACK', ref: parsed.eventId, from: ownId, target: replyTarget }) : null);
+    const swMember = cur?.membership ?? dec.membership;
+    if (dec.mainSwitch && dec.clearHandoff) {
+      await settleHandoffOk(sdir, cur?.handoff?.ok, d);
+    }
     let redirectedIds = [];
     if (dec.mainSwitch) {
-      redirectedIds = await redirectOpenQuestions(sdir, cur.membership, ownId, dec.mainSwitch.newMain, now, d);
+      redirectedIds = await redirectOpenQuestions(sdir, swMember, ownId, dec.mainSwitch.newMain, now, d);
     }
     await updateJson(sessionPath(sdir, ownId, d), (prev) => ({
       membership: dec.clearMembership ? null : (dec.membership ?? prev?.membership ?? null),
       handoff: dec.handoff !== undefined ? dec.handoff : dec.clearHandoff ? undefined : isHandoffLive(prev?.handoff, now) ? prev.handoff : undefined,
-      ...(dec.handoffSeqKey ? { handoffSeq: { ...(prev?.handoffSeq ?? {}), [dec.handoffSeqKey]: dec.handoffSeqVal } } : {}),
+      ...(dec.handoffSeqKey ? { handoffSeq: mergeHandoffSeq(prev?.handoffSeq, dec.handoffSeqKey, dec.handoffSeqVal) } : {}),
       ledger: { ...(prev?.ledger ?? {}), [parsed.eventId]: { typ: parsed.typ, reply: finalAck, ...(dec.replyTo ? { replyTo: dec.replyTo } : {}) } },
     }), d);
-    return { ...dec, finalAck, replyTarget, redirectedIds, projectName: cur?.membership?.projectName ?? parsed.projectId };
+    return { ...dec, finalAck, replyTarget, redirectedIds, projectName: swMember?.projectName ?? parsed.projectId };
   });
   if (res.action === 'dup') {
     const dupTarget = res.entry.replyTo ?? parsed.from;
@@ -461,7 +516,10 @@ export async function runReceive(ctx, io) {
   if (res.action === 'nack') return finishNack(res.reason, res.projectName, false);
   presentMessage(parsed, res, out, safeText);
   let ackSent = true;
-  if (res.finalAck && !(await sendReply(rest, res.replyTarget, res.finalAck, true, err))) ackSent = false;
+  if (res.finalAck && !(await confirmLocally(ctx, io))
+    && !(await sendReply(rest, res.replyTarget, res.finalAck, true, err))) {
+    ackSent = false;
+  }
   if (res.redirectedIds?.length) {
     await withState(ctx.argv, d, async ({ dir: sdir }) => {
       for (const qid of res.redirectedIds) {

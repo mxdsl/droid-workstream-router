@@ -19,6 +19,7 @@ export const MAX_NAME_POINTS = 80;
 export const REJECTED = 7;
 export const ASSIGN_UNTIL_MS = 50 * 60 * 1000;
 const MAIN_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+const ARCHIVE_SCAN_CONCURRENCY = 8;
 export const OCCUPYING = new Set(['ASSIGNING', 'ACTIVE', 'RELEASING']);
 export const CONT_STATES = new Set(['MODEL', 'MODEL_FAILED']);
 export const CLOSED_OK = new Set(['DRAFT', 'DISCARDED', 'RELEASED']);
@@ -608,45 +609,102 @@ function runUninstall(ctx) {
   });
 }
 
-// Local evidence requires a complete, error-free scan of all session subfolders with exactly one
-// matching settings file carrying a valid archivedAt timestamp. Any error makes the result unclear.
-export async function hasLocalArchiveEvidence(mainSessionId, d) {
+const settingsTargetName = (sessionId) => `${sessionId}.settings.json`.toLowerCase();
+
+async function listSessionSubdirs(d) {
   let home;
-  try { home = d.os.userInfo()?.homedir; } catch { return false; }
-  if (typeof home !== 'string' || !home) return false;
+  try { home = d.os.userInfo()?.homedir; } catch { return null; }
+  if (typeof home !== 'string' || !home) return null;
   const pm = pathMod(d.platform);
   const root = pm.join(home, '.' + 'factory', 'sessions');
   let rootEntries;
   try {
     rootEntries = await d.fs.readdir(root, { withFileTypes: true });
   } catch {
-    return false;
+    return null;
   }
-  const target = `${mainSessionId}.settings.json`.toLowerCase();
-  const matches = [];
+  const subdirs = [];
   for (const ent of rootEntries) {
     if (!ent || typeof ent.isDirectory !== 'function' || !ent.isDirectory()) continue;
-    const subDir = pm.join(root, ent.name);
+    subdirs.push(pm.join(root, ent.name));
+  }
+  return { pm, subdirs };
+}
+
+function collectTargetMatches(subDir, files, pm, matchesByTarget) {
+  for (const f of files) {
+    const name = typeof f === 'string' ? f : f?.name;
+    if (typeof name !== 'string') continue;
+    const list = matchesByTarget.get(name.toLowerCase());
+    if (list) list.push(pm.join(subDir, name));
+  }
+}
+
+async function hasValidArchivedAt(filePath, d) {
+  let raw, data;
+  try { raw = await d.fs.readFile(filePath, 'utf8'); } catch { return false; }
+  try { data = JSON.parse(raw); } catch { return false; }
+  if (!isPlainObject(data)) return false;
+  if (typeof data.archivedAt !== 'string' || !data.archivedAt.trim()) return false;
+  return Number.isFinite(Date.parse(data.archivedAt));
+}
+
+// Local evidence requires a complete, error-free scan of all session subfolders with exactly one
+// matching settings file carrying a valid archivedAt timestamp. Any error makes the result unclear.
+export async function hasLocalArchiveEvidence(mainSessionId, d) {
+  const listed = await listSessionSubdirs(d);
+  if (!listed) return false;
+  const target = settingsTargetName(mainSessionId);
+  const matchesByTarget = new Map([[target, []]]);
+  for (const subDir of listed.subdirs) {
     let files;
     try {
       files = await d.fs.readdir(subDir);
     } catch {
       return false;
     }
-    for (const f of files) {
-      const name = typeof f === 'string' ? f : f?.name;
-      if (typeof name === 'string' && name.toLowerCase() === target) {
-        matches.push(pm.join(subDir, name));
+    collectTargetMatches(subDir, files, listed.pm, matchesByTarget);
+  }
+  const matches = matchesByTarget.get(target);
+  if (matches.length !== 1) return false;
+  return hasValidArchivedAt(matches[0], d);
+}
+
+// Shared pre-check scan for all due projects: reads subfolders with bounded parallelism,
+// invalidates the whole scan on any folder read error, and validates each project's match alone.
+async function findLocalArchivedSessions(sessionIds, d) {
+  const listed = await listSessionSubdirs(d);
+  if (!listed) return new Set();
+  const matchesByTarget = new Map();
+  for (const sid of sessionIds) matchesByTarget.set(settingsTargetName(sid), []);
+  let nextIdx = 0;
+  let scanFailed = false;
+  const workerCount = Math.min(ARCHIVE_SCAN_CONCURRENCY, listed.subdirs.length);
+  const worker = async () => {
+    while (!scanFailed) {
+      const idx = nextIdx;
+      if (idx >= listed.subdirs.length) return;
+      nextIdx += 1;
+      const subDir = listed.subdirs[idx];
+      let files;
+      try {
+        files = await d.fs.readdir(subDir);
+      } catch {
+        scanFailed = true;
+        return;
       }
+      if (!scanFailed) collectTargetMatches(subDir, files, listed.pm, matchesByTarget);
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, worker));
+  if (scanFailed) return new Set();
+  const archived = new Set();
+  for (const [target, matches] of matchesByTarget) {
+    if (matches.length === 1 && await hasValidArchivedAt(matches[0], d)) {
+      archived.add(target);
     }
   }
-  if (matches.length !== 1) return false;
-  let raw, data;
-  try { raw = await d.fs.readFile(matches[0], 'utf8'); } catch { return false; }
-  try { data = JSON.parse(raw); } catch { return false; }
-  if (!isPlainObject(data)) return false;
-  if (typeof data.archivedAt !== 'string' || !data.archivedAt.trim()) return false;
-  return Number.isFinite(Date.parse(data.archivedAt));
+  return archived;
 }
 
 function isMainCheckDue(p, hostComputerId, nowMs) {
@@ -666,14 +724,12 @@ export async function findMainCheckCandidates(ctx) {
   const hostId = cfg?.hostComputerId;
   if (!hostId) return [];
   const nowMs = d.now().getTime();
-  const candidates = [];
-  for (const p of await openProjects(ctx.dir, d)) {
-    if (!isMainCheckDue(p, hostId, nowMs)) continue;
-    if (await hasLocalArchiveEvidence(p.main.sessionId, d)) {
-      candidates.push({ pid: p.projectId, mainId: p.main.sessionId });
-    }
-  }
-  return candidates;
+  const due = (await openProjects(ctx.dir, d)).filter((p) => isMainCheckDue(p, hostId, nowMs));
+  if (!due.length) return [];
+  const archived = await findLocalArchivedSessions(due.map((p) => p.main.sessionId), d);
+  return due
+    .filter((p) => archived.has(settingsTargetName(p.main.sessionId)))
+    .map((p) => ({ pid: p.projectId, mainId: p.main.sessionId }));
 }
 
 export async function checkHomePresence(rest, targetSessionId, overBudget) {

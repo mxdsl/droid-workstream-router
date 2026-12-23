@@ -245,6 +245,8 @@ export async function filterUnblockedOutbox(dir, events, deps) {
   return out;
 }
 
+const makeReport = (ev) => ({ eventId: ev.eventId, typ: ev.typ, target: ev.target, endState: ev.endState, exit: exitOf(ev), deadlineAt: ev.deadlineAt });
+
 export async function finalizeBlockedOutbox(ctx, { silentBusy = false, includeInvalidProject = false } = {}) {
   const candidates = [];
   for (const ev of ctx.outbox ?? []) {
@@ -254,9 +256,9 @@ export async function finalizeBlockedOutbox(ctx, { silentBusy = false, includeIn
     }
   }
   if (!candidates.length) return [];
+  const finalized = [];
   try {
     return await withState(ctx.argv, ctx.deps, async ({ dir }) => {
-      const finalized = [];
       for (const id of candidates) {
         const ev = await readOutboxRecord(dir, id, ctx.deps);
         if (!ev || ev.endState) continue;
@@ -265,12 +267,15 @@ export async function finalizeBlockedOutbox(ctx, { silentBusy = false, includeIn
         const endState = invalidProject ? 'FAILED(LEGACY_ENTRY)' : 'FAILED(CLOSING)';
         const next = { ...ev, state: 'DONE', endState, ...(ctx.holdReports ? { reportPending: true } : {}) };
         await writeJsonAtomic(outboxEventPath(dir, id, ctx.deps), next, ctx.deps);
-        finalized.push(next);
+        finalized.push(makeReport(next));
       }
       return finalized;
     });
   } catch (err) {
     if (silentBusy && err instanceof StateError && err.code === 'LOCK_BUSY') return [];
+    if (!ctx.holdReports && finalized.length && err && typeof err === 'object') {
+      err.reports = [...finalized, ...(err.reports ?? [])];
+    }
     throw err;
   }
 }
@@ -287,12 +292,10 @@ export async function listDue(ctx) {
   ];
 }
 
-const makeReport = (ev) => ({ eventId: ev.eventId, typ: ev.typ, target: ev.target, endState: ev.endState, exit: exitOf(ev), deadlineAt: ev.deadlineAt });
-
 // Results a tick saved without printing them; the next command reports them once, as if it had
 // found them due itself.
 export async function takeHeldReports(ctx) {
-  if (!(await scanOutbox(ctx.dir, ctx.deps)).some((ev) => ev.reportPending)) return [];
+  if (!(ctx.outbox ?? await scanOutbox(ctx.dir, ctx.deps)).some((ev) => ev.reportPending)) return [];
   return withState(ctx.argv, ctx.deps, async ({ dir }) => {
     const out = [];
     try {
@@ -321,8 +324,9 @@ export async function processDue(ctx) {
         return !ev || ev.endState ? null : ev;
       };
       const finishBlocked = async (ev) => {
-        const next = { ...ev, state: 'DONE', endState: 'FAILED(CLOSING)' };
+        const next = hold({ ...ev, state: 'DONE', endState: 'FAILED(CLOSING)' });
         await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), next, ctx.deps);
+        reports.push(makeReport(next));
       };
       const finish = async (ev, dec) => {
         const next = hold({ ...ev, state: 'DONE', endState: dec.action === 'history' ? await checkHistory(ctx.rest, ev) : dec.endState });

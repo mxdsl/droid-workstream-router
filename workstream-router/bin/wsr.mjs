@@ -25,7 +25,7 @@ import {
   markerOf, validateHandoffFile,
 } from './handoff.mjs';
 import {
-  handleSlotReply, listDueSlots, lookupTemplate, noteModelChange, processDueSlots,
+  confirmSeatLocally, handleSlotReply, listDueSlots, lookupTemplate, noteModelChange, processDueSlots,
   scanSlotEvents, teamAddCommand, teamManageCommand,
 } from './team.mjs';
 import { TICK_BUDGET_MS, listDryDueItems, runPreCommandMaintenance, runTick } from './maintenance.mjs';
@@ -62,6 +62,10 @@ function parseTextSource(rest, opts) {
     return { textKind: 'file' };
   }
   if (rest.length === 1 && rest[0] === '-') return { textKind: 'stdin' };
+  // Without this, `question main -` would send "main -" and drop the piped text.
+  if (rest.includes('-')) {
+    throw new UsageError(`"-" reads standard input and stands alone, remove "${rest.filter((x) => x !== '-').join(' ')}"`);
+  }
   if (rest.length) return { textKind: 'inline', text: rest.join(' ') };
   throw new UsageError('missing message text');
 }
@@ -105,9 +109,9 @@ function parseArgs(argv) {
   if (head === 'model' && a1 === 'set' && pos.length === 4 && a2 && UUID_RE.test(a2) && a3) { allow(['--force']); return { cmd: 'model set', opts: { ...opts, sessionId: a2, model: a3 } }; }
   if (head === 'send' && pos.length >= 2 && a1) {
     allow(['--file']);
-    if (opts.file === undefined || pos.length > 2) throw new UsageError('send requires --file <path>');
-    if (!opts.file) throw new UsageError('empty --file path');
-    return { cmd: 'send', opts: { ...opts, target: a1, textKind: 'file' } };
+    const source = parseTextSource(pos.slice(2), opts);
+    if (source.textKind === 'inline') throw new UsageError('send reads the message from standard input (-) or --file <path>');
+    return { cmd: 'send', opts: { ...opts, target: a1, ...source } };
   }
   if (head === 'receive') { allow(['--file']); return { cmd: 'receive', opts: { ...opts, ...parseTextSource(pos.slice(1), opts) } }; }
   if (head === 'detach' && pos.length === 1) { allow([]); return { cmd: 'detach', opts }; }
@@ -210,6 +214,14 @@ async function fetchWorkstreams(rest) {
   }
 }
 
+const MAIN_TARGET = 'main';
+
+// In a project member's session, "main" is the main of its project, whatever the titles are.
+async function ownMainOr(target, ownId, dir, d) {
+  if (target.toLowerCase() !== MAIN_TARGET || !UUID_RE.test(ownId)) return target;
+  return (await readSession(dir, ownId, d))?.membership?.mainSessionId ?? target;
+}
+
 async function resolveTarget(target, rest, needMeta = false) {
   if (UUID_RE.test(target)) {
     if (!needMeta) return { sessionId: target, name: target, items: null };
@@ -220,7 +232,8 @@ async function resolveTarget(target, rest, needMeta = false) {
   }
   const { items } = await fetchWorkstreams(rest), q = target.toLowerCase();
   let m = items.filter((it) => it.title.toLowerCase() === q);
-  if (!m.length) m = items.filter((it) => it.title.toLowerCase().includes(q));
+  // "main" is a role: outside a project it only means a workstream with exactly that title.
+  if (!m.length && q !== MAIN_TARGET) m = items.filter((it) => it.title.toLowerCase().includes(q));
   if (m.length === 1) return { sessionId: m[0].sessionId, name: m[0].title, items };
   if (m.length > 1) throw new UsageError(`ambiguous target "${safeText(target)}":`, m.map((x) => `  - ${safeText(x.sessionId)}  ${safeText(x.title)}`));
   throw new Error(`no workstream matched "${safeText(target)}"`);
@@ -229,7 +242,20 @@ async function resolveTarget(target, rest, needMeta = false) {
 async function defaultReadStdin() {
   const chunks = [];
   for await (const c of process.stdin) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);
-  return Buffer.concat(chunks).toString('utf8');
+  return decodeUtf8File(Buffer.concat(chunks), 'standard input', (msg) => new UsageError(msg));
+}
+
+// Windows PowerShell 5.1 pipes text as ASCII unless $OutputEncoding is set, which turns other
+// characters into "?" before the router sees them. Git Bash started by a Windows program with
+// "bash -c" can turn two backslashes into one. The fixed first line proves that the text arrived intact.
+// receive needs no such line: its header carries a length and a checksum.
+const CHECK_LINE = 'wsr-check: é€漢 \\\\';
+export function stripCheckLine(text, platform) {
+  if (platform !== 'win32') return text;
+  if (!text.startsWith(`${CHECK_LINE}\n`)) {
+    throw new UsageError('the wsr-check line is missing or damaged, nothing was sent; see Sending in the workstream-router skill');
+  }
+  return text.slice(CHECK_LINE.length + 1);
 }
 
 async function loadText(opts, d) {
@@ -238,7 +264,8 @@ async function loadText(opts, d) {
     try { raw = await d.fs.readFile(opts.file); } catch { throw new UsageError(`cannot read file: ${opts.file}`); }
     raw = decodeUtf8File(raw, opts.file, (msg) => new UsageError(msg));
   } else raw = opts.textKind === 'stdin' ? await d.readStdin() : opts.text;
-  const text = normalizeText(raw);
+  let text = normalizeText(raw);
+  if (opts.checked) text = stripCheckLine(text, d.platform);
   if (!text.trim()) throw new UsageError('message text is empty');
   return text;
 }
@@ -306,7 +333,7 @@ export async function runCli(argv, deps = {}) {
     }
     if (inputFile !== null) await assertCurrentFormat(preDir, d);
     let text = null;
-    if (['send', 'receive', 'question', 'answer'].includes(cmd)) text = await loadText(opts, d);
+    if (['send', 'receive', 'question', 'answer'].includes(cmd)) text = await loadText({ ...opts, checked: cmd !== 'receive' && opts.textKind === 'stdin' }, d);
     else if (cmd === 'team add' && opts['text-file'] !== undefined) {
       text = await loadText({ textKind: 'file', file: opts['text-file'] }, d);
     }
@@ -415,7 +442,7 @@ export async function runCli(argv, deps = {}) {
       }
       commitCommand = uPlan.commit;
     } else if ((cmd === 'status' && opts.target) || cmd === 'replies') {
-      opts.sessionId = ctx.sessionId = (await resolveTarget(opts.target, rest)).sessionId;
+      opts.sessionId = ctx.sessionId = (await resolveTarget(await ownMainOr(opts.target, ownId, dir, d), rest)).sessionId;
     } else if (cmd === 'receive' || cmd === 'detach') {
       if (!UUID_RE.test(ownId)) throw new StateError('NO_SESSION', EXIT.REJECTED, 'FACTORY_SESSION_ID is missing or invalid');
       if (cmd === 'receive' && parsed.target.toLowerCase() !== ownId.toLowerCase()) {
@@ -427,7 +454,7 @@ export async function runCli(argv, deps = {}) {
       ctx.ownId = ownId;
       ctx.parsed = parsed;
     } else if (cmd === 'send') {
-      const res = await resolveTarget(opts.target, rest, true);
+      const res = await resolveTarget(await ownMainOr(opts.target, ownId, dir, d), rest, true);
       if (!UUID_RE.test(res.sessionId)) throw new UsageError(`invalid target session id: ${res.sessionId}`);
       ctx.targets = [{ sessionId: res.sessionId, name: res.name }];
       const items = res.items ?? [];
@@ -562,6 +589,7 @@ export async function runCli(argv, deps = {}) {
       }
     } else if (cmd === 'receive') {
       const io = { out, err: (l) => d.err(errLine(l)), safeText, formatEventLine, redact: (v) => redact(v, key) };
+      ctx.confirmSeat = confirmSeatLocally;
       const okMsg = parsed.kind === 'msg' && !parsed.damaged;
       const recvRes = (parsed.kind === 'reply' ? await handleSlotReply(ctx, io)
         : okMsg && parsed.typ === 'QUESTION' ? await handleQuestion(ctx, io)
@@ -634,8 +662,8 @@ export async function runCli(argv, deps = {}) {
     } else if (cmd === 'question') {
       let ev;
       try { ev = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
-      consumed = true;
       cmdExit = exitOf(ev);
+      consumed = cmdExit === EXIT.OK || cmdExit === EXIT.PENDING;
       if (opts.json) d.out(safeJson(redactValue(jsonEvent(ev))));
       else out(formatEventLine(ev, d.now()));
     } else if (cmd === 'questions') {
@@ -661,9 +689,9 @@ export async function runCli(argv, deps = {}) {
     } else if (cmd === 'answer') {
       let r;
       try { r = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
-      consumed = true;
       const s8 = r.seat.roleId.slice(0, 8).toLowerCase();
       cmdExit = exitOf(r.ev);
+      consumed = cmdExit === EXIT.OK || cmdExit === EXIT.PENDING;
       if (opts.json) {
         d.out(safeJson(redactValue({
           questionId: r.question.questionId, slot8: s8, source: opts.source, event: jsonEvent(r.ev),

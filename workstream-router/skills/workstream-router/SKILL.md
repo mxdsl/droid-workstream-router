@@ -1,11 +1,11 @@
 ---
 name: workstream-router
-description: Runs the Workstream Router CLI to start a project, add team members, hand off seats or the main, route messages and check status across Factory workstreams. Use for /start, /team, /ws-handoff, /ws-handoff --main and /ws-status, at the start of every turn in a project main, and whenever a message begins with "[wsr/1 ".
+description: Use whenever a message begins with "[wsr/1 ", at the start of every turn in a project main, and for /start, /team, /ws-handoff, /ws-handoff --main and /ws-status. Runs the Workstream Router CLI to start a project, add team members, hand off seats or the main, route messages and check status across Factory workstreams.
 ---
 
 # Workstream Router
 
-`wsr` below always means `node "${DROID_PLUGIN_ROOT}/bin/wsr.mjs"`. It needs Node 18 or newer and `FACTORY_API_KEY` in the environment. It has no npm dependencies and runs no Git commands for routing (only optional background update checks run `git ls-remote` against `github.com`).
+`wsr` below always means `node "${DROID_PLUGIN_ROOT}/bin/wsr.mjs"`. It needs Node 18 or newer (on Linux 20.8 or newer) and `FACTORY_API_KEY` in the environment. It has no npm dependencies and runs no Git commands for routing (only optional background update checks run `git ls-remote` against `github.com`).
 
 ## Every turn
 
@@ -31,15 +31,40 @@ description: Runs the Workstream Router CLI to start a project, add team members
 | `wsr handoff main-switch <seat>` | Retry a failed `MAIN_SWITCH` notice for an active seat after the user restarted that session. |
 | `wsr handoff confirm <id>` | Run in the successor session after checking `work_state_ref` from `HANDOFF_DATA`. Exits 0 when confirmed, 3 while open, 4 if only proven in history or unverifiable, 1 on failure; the predecessor stays responsible until the main switches. Answers to predecessor questions include the full redacted question text for the successor. |
 | `wsr model set <session> <m> [--force]` | Switch a session's model. Own session switches immediately; foreign sessions need `--force` after asking the user once. |
+| `wsr question -` | As a member, ask the project main. It takes no target, only the text, see [Sending](#sending). |
 | `wsr questions`, `wsr answer <id> --source <...>` | Answer a member's question. Only the user decides questions that need a decision. |
 | `wsr list`, `wsr status <target>`, `wsr replies <target>` | Look at other workstreams. |
-| `wsr send <target> --file <path>` | Send a message from a file. Preview with `--dry`. |
+| `wsr send <target> -` | Send a message, see [Sending](#sending). As a member, use `main` as target for the project main. Preview with `--dry`. |
 | `wsr messages` | Print (and create, unless `--dry`) the message-file folder (`--json` for JSON). |
 | `wsr project close`, `wsr uninstall` | End the project, then remove the router. |
 
 Templates: the built-in catalog is `${DROID_PLUGIN_ROOT}/catalog/templates.json`. An entry with the same `id` in `catalog.json` in the state directory replaces it. `custom` has no text; use it with `--text-file`.
 
-Exit codes: 0 done, 1 failed, 2 wrong call, 3 not finished yet, 4 found in the history without confirmation or cannot be proven, 5 newer format (after an update, restart this session to pick up the new version), 6 state not writable, 7 refused (`REQUIRES_FORCE`, `CLOSING`, `HANDOFF_OPEN`, `HANDOFF_IN_PROGRESS`, `NO_HANDOFF`, `OPEN_COPIES`, `LOCK_BUSY`, `UNSAFE_LOCK`, `UNSAFE_MESSAGES_DIR`), 8 old state format (`OUTDATED_FORMAT`: back up the state folder by moving it elsewhere, then run `wsr start`). On exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later; the OS frees the lock automatically when the holding process ends. On Linux and other unsupported systems, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`.
+Exit codes: 0 done, 1 failed, 2 wrong call, 3 not finished yet, 4 found in the history without confirmation or cannot be proven, 5 newer format (after an update, restart this session to pick up the new version), 6 state not writable, 7 refused (`REQUIRES_FORCE`, `CLOSING`, `HANDOFF_OPEN`, `HANDOFF_IN_PROGRESS`, `NO_HANDOFF`, `OPEN_COPIES`, `LOCK_BUSY`, `UNSAFE_LOCK`, `UNSAFE_MESSAGES_DIR`), 8 old state format (`OUTDATED_FORMAT`: back up the state folder by moving it elsewhere, then run `wsr start`). On exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later; the OS frees the lock automatically when the holding process ends. On unsupported systems, and on Linux with Node older than 20.8, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`.
+
+## Sending
+
+Pass the text to `wsr send <target> -` directly; do not write a file first. Use the form for the shell your commands run in, and change only the placeholders.
+
+bash, zsh or sh (macOS, Linux, WSL), with random characters for `<random>`:
+
+```
+wsr send <target> - <<'WSR_<random>'
+<text>
+WSR_<random>
+```
+
+Windows PowerShell 5.1 or PowerShell 7:
+
+```
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+@'
+wsr-check: é€漢 \\
+<text>
+'@ | wsr send <target> -
+```
+
+Keep the `wsr-check` line exactly as shown. The router removes it, and sends nothing if the shell damaged it. The line belongs to Windows, not to PowerShell: in Git Bash on Windows use the bash form with the `wsr-check` line as the first line of the text. If the router still refuses the line, use a message file and `--file`. `wsr question -` and `wsr answer <id> --source <...> -` take text the same way. If a line of the text starts with `'@`, PowerShell would end the text there: write the text to a message file and run `wsr send <target> --file <path>` instead.
 
 ## Model switches
 
@@ -50,8 +75,8 @@ Exit codes: 0 done, 1 failed, 2 wrong call, 3 not finished yet, 4 found in the h
 
 ## Handoff
 
-- When context gets tight or the user asks, ask the main for `/ws-handoff` via `wsr send <main> --file <path>`; never start a handoff yourself.
-- When a role message starts with `passcode=`, save your work where a new session can reach it, send the `passcode=` line followed by the 5-field JSON object without invisible characters or key-like parts via `wsr send <main> --file <path>`, do not start new work for the role afterwards, and keep processing router messages. If `wsr send`, `wsr receive --file <path>`, or `wsr archive-self` exits with exit 5, tell the user this session must be restarted and then run `wsr receive --file <path>`. You stay responsible until the router says otherwise.
+- When context gets tight or the user asks, ask the main for `/ws-handoff` via `wsr send <main> -`; never start a handoff yourself.
+- When a role message starts with `passcode=`, save your work where a new session can reach it, send the `passcode=` line followed by the 5-field JSON object without invisible characters or key-like parts via `wsr send <main> -`, do not start new work for the role afterwards, and keep processing router messages. If `wsr send`, `wsr receive --file <path>`, or `wsr archive-self` exits with exit 5, tell the user this session must be restarted and then run `wsr receive --file <path>`. You stay responsible until the router says otherwise.
 - A `RELEASE` message containing `handoff=` means the role moved to the successor: stop work for the role, run `wsr archive-self`, and show its output to the user.
 - As successor after receiving the handoff record: check that you can reach `work_state_ref`, name the next step and open questions in your chat, then run the `wsr handoff confirm <id>` command shown by the router.
 - For children receiving `MAIN_SWITCH`: no action is required; afterwards your router sends questions to the new main automatically.

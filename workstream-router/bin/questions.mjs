@@ -1,7 +1,7 @@
 import { redact } from './rest.mjs';
 import { FORMAT_VERSION, StateError, UsageError, isProjectLocked, withState } from './state.mjs';
 import { UUID_RE, buildMessage, buildReply, exitOf, normalizeText, parseHeader, runAttempt } from './delivery.mjs';
-import { readSession } from './receive.mjs';
+import { confirmLocally, readSession } from './receive.mjs';
 import {
   REJECTED, SLOT8_RE, appendQBlock, assertNoHandoff, eqId, fail, findSlot, isEventHeldForSeat,
   isMainOrPrev, isMainSwitchUnconfirmed, keyOf, lockMain, lockProj, mainAsSeat, makeSlotEv,
@@ -78,7 +78,7 @@ export async function handleQuestion(ctx, { out, err, safeText }) {
   const { childName, questionId } = res.entry;
   out(safeText(`receive: QUESTION e=${msg.eventId} from "${childName}" question=${questionId}`));
   for (const line of msg.text.split('\n')) out(safeText(line));
-  const ackSent = await sendStoredAck(rest, msg.from, ack, err);
+  const ackSent = (await confirmLocally(ctx)) || (await sendStoredAck(rest, msg.from, ack, err));
   if (res.fwdId) await sendPlannedMainEvent(ctx, projPre.projectId, res.fwdId);
   return { exit: ackSent ? 0 : 1, consumed: ackSent };
 }
@@ -93,8 +93,14 @@ async function prepareQuestion(ctx, ownId) {
   return sess.membership;
 }
 
-function runQuestion(ctx, key) {
+// The sender line is for people only, so a failed lookup must not stop the question.
+async function ownTitle(rest, ownId) {
+  try { return (await rest.getSession(ownId)).data?.title || '-'; } catch { return '-'; }
+}
+
+async function runQuestion(ctx, key) {
   const { ownId, text, rest, deps: d } = ctx;
+  const sender = await ownTitle(rest, ownId);
   return withState(ctx.argv, d, async ({ dir: sdir }) => {
     const sess = await readSession(sdir, ownId, d);
     assertNoHandoff(sess, d.now());
@@ -106,7 +112,7 @@ function runQuestion(ctx, key) {
     const { header, body } = buildMessage({
       typ: 'QUESTION', eventId, projectId: m.projectId, from: ownId,
       target: m.mainSessionId, roleId: m.roleId,
-      name: redact(label, key), text: redact(text, key),
+      name: redact(sender, key), text: redact(text, key),
     });
     return runAttempt(sdir, {
       formatVersion: FORMAT_VERSION, eventId, typ: 'QUESTION', kind: 'slot', projectId: m.projectId,
@@ -144,6 +150,8 @@ async function prepareAnswer(ctx, ownId) {
   return { proj, question };
 }
 
+const RELEASE_ANSWER_ENDS = new Set(['FAILED(AUTH)', 'FAILED(NO_ACCESS)']);
+
 function runAnswer(ctx, key) {
   const { rest, opts, deps: d, answer: { proj, question } } = ctx;
   return lockMain(ctx, proj.projectId, async (sdir, p) => {
@@ -165,6 +173,11 @@ function runAnswer(ctx, key) {
       return { question: nextQ, seat, ev, held: true };
     }
     const finalEv = await runAttempt(sdir, ev, rest, d, { now, save: async (e) => {
+      if (e.attempts?.length === 1 && RELEASE_ANSWER_ENDS.has(e.endState)) {
+        // Drop the rejected event in the same write so handoff confirmation cannot copy it to a successor.
+        await writeProj(sdir, p, d);
+        return;
+      }
       seat = putEv(seat, e);
       await saveSlot(sdir, pWithQ, seat, d);
     } });

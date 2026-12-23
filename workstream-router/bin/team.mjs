@@ -2,13 +2,13 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_TIMEOUT_MS, RestError, redact } from './rest.mjs';
 import {
   FORMAT_VERSION, StateError, UsageError, isProjectLocked, outboxEventPath,
-  pathMod, readJsonOrNull, withState,
+  pathMod, readJsonOrNull, sessionPath, updateJson, withState,
 } from './state.mjs';
 import {
-  DEADLINE_MS, MAX_ATTEMPTS, MAX_DUE_RETRIES, UUID_RE, checkHistory, decide, exitOf,
+  DEADLINE_MS, MAX_ATTEMPTS, MAX_DUE_RETRIES, UUID_RE, buildReply, checkHistory, decide, exitOf,
   filterUnblockedOutbox, normalizeText, recordReply, runAttempt, selectDue, sendOne,
 } from './delivery.mjs';
-import { HANDOFF_DATA_MAX_BYTES, findActiveMainProject, readSession } from './receive.mjs';
+import { HANDOFF_DATA_MAX_BYTES, findActiveMainProject, matchesSenderRecord, parseIncoming, presentMessage, readSession } from './receive.mjs';
 import { POLL_LIMIT_MS, buildCheck, readCheckAnswer, restCause, verifyModel } from './models.mjs';
 import {
   ASSIGN_UNTIL_MS, CLOSED_OK, CONT_STATES, REJECTED, WAIT_BRIEF, allRoles, applyEv, assertNoHandoff,
@@ -16,7 +16,7 @@ import {
   cleanTitle, discardOpenHandoffs, endHeldEvents, eqId, fail, findRole, findSeat, findSlot,
   isDecisiveReply, isEventHeldForSeat, isHeldUnattempted, isMainOrPrev, isMainRole,
   isMainSwitchUnconfirmed, isPlainObject, isUnresolvedCopy, keyOf, listHostWorkstreams, lockMain,
-  lockProj, makeSlotEv, maybeCompleteMainHandoffs, nonEmpty, openCopiesOf, openProjects, putEv,
+  lockProj, makeSlotEv, maybeCompleteMainHandoffs, nonEmpty, openCopiesOf, openHandoffOf, openProjects, putEv,
   putRole, putSlot, readProject, readSessionHost, readSessionInfo, requireMain, saveRole, saveSlot,
   scanProjects, slot8Of, stateOf, writeProj,
 } from './project.mjs';
@@ -232,6 +232,57 @@ async function runTeamAdd(ctx, key) {
   return runModelAndAssign(ctx, team.proj, seat, key, ['MODEL'], { stamp: false });
 }
 
+const SEAT_CONFIRM_STATES = new Map([['ASSIGN', 'ASSIGNING'], ['WORK', 'ACTIVE'], ['ANSWER', 'ACTIVE'], ['RELEASE', 'RELEASING']]);
+
+function applySeatConfirm(p, s, ev, now, d, redactFn) {
+  const nextEv = recordReply(ev, { typ: 'ACK', reason: null }, now);
+  let ns = putEv(s, nextEv), workEv = null;
+  if (!ev.endState && ev.typ === 'ASSIGN') {
+    workEv = isProjectLocked(p) ? null : makeSlotEv('WORK', p, s, d.randomUUID(), now, redactFn(p.name), redactFn(s.workText));
+    ns = workEv ? putEv({ ...ns, state: 'ACTIVE' }, workEv) : { ...ns, state: 'ACTIVE' };
+  } else if (!ev.endState && ev.typ === 'RELEASE') {
+    ns = { ...endHeldEvents(ns, 'FAILED(RELEASED)'), state: 'RELEASED' };
+  }
+  return { proj: maybeCompleteMainHandoffs(putSlot(p, ns), d).proj, seat: ns, ev: nextEv, workEv };
+}
+
+async function findConfirmSeat(dir, parsed, ownId, d) {
+  const expected = SEAT_CONFIRM_STATES.get(parsed.typ);
+  if (!expected || !UUID_RE.test(parsed.projectId) || !UUID_RE.test(parsed.roleId)) return null;
+  const p = await readProject(dir, parsed.projectId, d);
+  if (!p || p.status === 'CLOSED' || (p.main?.roleId && openHandoffOf(p, p.main.roleId)) || !eqId(p.main?.sessionId, parsed.from)) return null;
+  const s = findSlot(p, parsed.roleId);
+  const ev = s && eqId(s.sessionId, ownId) && s.state === expected ? (s.events ?? []).find((e) => matchesSenderRecord(e, parsed, ownId)) : null;
+  if (!ev) return null;
+  if (parsed.typ === 'ASSIGN') {
+    const m = (await readSession(dir, ownId, d))?.membership;
+    if (!m || !eqId(m.projectId, parsed.projectId) || !eqId(m.roleId, parsed.roleId) || !eqId(m.mainSessionId, parsed.from)) return null;
+  }
+  return { p, s, ev };
+}
+
+export async function confirmSeatLocally(ctx, io) {
+  const { parsed, dir, ownId, deps: d } = ctx;
+  let confirmed = false;
+  try {
+    if (!(await findConfirmSeat(dir, parsed, ownId, d))) return false;
+    return await withState(ctx.argv, d, async ({ dir: sdir }) => {
+      const hit = await findConfirmSeat(sdir, parsed, ownId, d);
+      if (!hit) return false;
+      const { proj: nextP, seat: nextS, workEv } = applySeatConfirm(hit.p, hit.s, hit.ev, d.now(), d, io.redact);
+      await writeProj(sdir, nextP, d);
+      // Once ASSIGN is confirmed in the project record, no ACK is needed even if WORK delivery stops below.
+      confirmed = true;
+      if (!workEv) return true;
+      const workAck = buildReply({ typ: 'ACK', ref: workEv.eventId, from: ownId, target: parsed.from });
+      await updateJson(sessionPath(sdir, ownId, d), (prev) => ({ ledger: { ...(prev?.ledger ?? {}), [workEv.eventId]: { typ: 'WORK', reply: workAck } } }), d);
+      presentMessage(parseIncoming(workEv.body), null, io.out, io.safeText);
+      await writeProj(sdir, applySeatConfirm(nextP, nextS, workEv, d.now(), d, io.redact).proj, d);
+      return true;
+    });
+  } catch { return confirmed; }
+}
+
 export async function handleSlotReply(ctx, { out, safeText, formatEventLine, redact: redactFn }) {
   const { dir, ownId, parsed: reply, deps: d } = ctx;
   const matchEv = (e) => eqId(e.eventId, reply.ref) && eqId(e.target?.sessionId, reply.from);
@@ -251,17 +302,16 @@ export async function handleSlotReply(ctx, { out, safeText, formatEventLine, red
       return { ev: nextEv, redirectedCopy8: copy ? copy.eventId.slice(0, 8) : '-' };
     }
     let ns = putEv(s, nextEv), nextP = putRole(p, ns), hints = [], dataEv = null, dataH = null;
-    if (mwMatch && nextEv.endState) {
+    const isSeatAck = reply.typ === 'ACK' && SEAT_CONFIRM_STATES.has(ev.typ) && !isMainRole(p, s.roleId);
+    if (isSeatAck) ({ proj: nextP, seat: ns } = applySeatConfirm(p, s, ev, now, d, redactFn));
+    else if (mwMatch && nextEv.endState) {
       const mwUpdate = reply.typ === 'ACK' && nextEv.endState === 'CONFIRMED'
         ? { ...s.mainSwitch, status: 'CONFIRMED' }
         : (!ev.endState && s.mainSwitch.status !== 'CONFIRMED' && eqId(s.mainSwitch.eventId, ev.eventId)
           ? { ...s.mainSwitch, status: nextEv.endState } : null);
       if (mwUpdate) { ns = { ...ns, mainSwitch: mwUpdate }; nextP = putRole(p, ns); }
-    } else if (!ev.endState && ev.typ === 'ASSIGN') {
-      if (reply.typ === 'ACK') ns = isProjectLocked(p) ? { ...ns, state: 'ACTIVE' }
-        : putEv({ ...ns, state: 'ACTIVE' }, makeSlotEv('WORK', p, s, d.randomUUID(), now, redactFn(p.name), redactFn(s.workText)));
-      else if (nextEv.endState) ns = { ...ns, state: 'RELEASED' };
-      nextP = putSlot(p, ns);
+    } else if (!ev.endState && ev.typ === 'ASSIGN' && nextEv.endState) {
+      nextP = putSlot(p, { ...ns, state: 'RELEASED' });
     } else if (!ev.endState && ev.typ === 'RELEASE' && nextEv.endState) {
       nextP = putSlot(p, { ...endHeldEvents(ns, 'FAILED(RELEASED)'), state: 'RELEASED' });
     } else if ((ev.typ === 'HANDOFF' || ev.typ === 'HANDOFF_DATA') && !hadDecisive && isDecisiveReply(reply)) {
@@ -302,7 +352,7 @@ export async function handleSlotReply(ctx, { out, safeText, formatEventLine, red
         nextP = putRole(setHandoff(p, h, 'DISCARDED', reply.reason), ns);
       }
     }
-    nextP = maybeCompleteMainHandoffs(nextP, d).proj;
+    if (!isSeatAck) nextP = maybeCompleteMainHandoffs(nextP, d).proj;
     if (dataEv) ctx.rest.preflight();
     await writeProj(sdir, nextP, d);
     let failedDataEv = null;
@@ -845,8 +895,13 @@ export async function processNotices(ctx) {
   }
   for (const { pid, rid } of seats) {
     if (ctx.overBudget?.()) return;
-    attempted.add(`${pid}:${rid}`);
-    try { await withState(ctx.argv, d, ({ dir: sdir }) => noticeSeat(ctx, sdir, pid, rid)); } catch (err) {
+    try {
+      await withState(ctx.argv, d, ({ dir: sdir }) => {
+        // Only now: a notice that found the lock busy gets its second try in processRestarts.
+        attempted.add(`${pid}:${rid}`);
+        return noticeSeat(ctx, sdir, pid, rid);
+      });
+    } catch (err) {
       if (!(err instanceof StateError || err instanceof RestError)) throw err;
     }
   }

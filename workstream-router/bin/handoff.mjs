@@ -411,7 +411,7 @@ function runHandoffAsk(ctx, key) {
     const text = [
       `passcode=${passcode}`,
       '',
-      `The main asks you to hand this role to a new session. Save your work where a new session can reach it. Then write one file in the folder printed by \`wsr messages\` and send it with \`wsr send ${p.main.sessionId} --file <path>\`: first line \`passcode=${passcode}\`, then exactly one JSON object with exactly task, status, work_state_ref, evidence_ref, next_step, without invisible characters or key-like parts. Do not start new work for this role afterwards.`,
+      `The main asks you to hand this role to a new session. Save your work where a new session can reach it. Then send one message with \`wsr send ${p.main.sessionId} -\`, as the workstream-router skill shows: first line \`passcode=${passcode}\`, then exactly one JSON object with exactly task, status, work_state_ref, evidence_ref, next_step, without invisible characters or key-like parts. Do not start new work for this role afterwards.`,
     ].join('\n');
     const reqEv = { ...makeSlotEv('WORK', p, seat, eventId, now, redact(p.name, key), text), request: true };
     const { beforeStart, openAtStart } = handoffCopyLists(putEv(seat, reqEv));
@@ -778,6 +778,39 @@ function runHandoffAbort(ctx, key) {
 }
 
 
+const HANDOFF_REJECT_END = {
+  CLOSING: 'FAILED(CLOSING)',
+  SEAT_CHANGED: 'FAILED(RELEASED)',
+  MAIN_CHANGED: 'FAILED(SWITCHED)',
+};
+
+function endHandoffData(events, handoffId, endState) {
+  let changed = false;
+  const next = events.map((ev) => {
+    if (!ev.endState && ev.typ === 'HANDOFF_DATA' && eqId(ev.handoffId, handoffId)) {
+      changed = true;
+      return { ...ev, state: 'DONE', endState };
+    }
+    return ev;
+  });
+  return changed ? next : events;
+}
+
+function discardHandoffWithData(proj, h, reason) {
+  const base = setHandoff(proj, h, 'DISCARDED', reason);
+  const endState = HANDOFF_REJECT_END[reason];
+  if (!endState) return base;
+  if (h.kind === 'main') {
+    if (!Array.isArray(base.mainEvents)) return base;
+    const mainEvents = endHandoffData(base.mainEvents, h.handoffId, endState);
+    return mainEvents === base.mainEvents ? base : { ...base, mainEvents };
+  }
+  const seat = findSlot(base, h.roleId);
+  if (!seat || !Array.isArray(seat.events)) return base;
+  const events = endHandoffData(seat.events, h.handoffId, endState);
+  return events === seat.events ? base : putSlot(base, { ...seat, events });
+}
+
 export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine, redact: redactFn }) {
   const { dir, ownId, parsed: msg, rest, deps: d } = ctx, key = keyOf(d);
   const rm = UUID_RE.test(msg.projectId) && UUID_RE.test(msg.roleId) && UUID_RE.test(msg.from)
@@ -801,7 +834,7 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
         : !eqId(proj.main?.sessionId, h.from) ? 'MAIN_CHANGED'
         : ((proj.slots ?? []).some((s) => REBUILD_STATES.has(s.state)) || hasOpenSeatH) ? 'SEAT_CHANGED' : null;
       if (badReason) {
-        await writeProj(sdir, setHandoff(proj, h, 'DISCARDED', badReason), d);
+        await writeProj(sdir, discardHandoffWithData(proj, h, badReason), d);
         return { kind: 'nack', reason: 'HANDOFF_DISCARDED' };
       }
       const now = d.now(), sender = redactFn(proj.name);
@@ -830,7 +863,7 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
       await writeProj(sdir, {
         ...proj, main: nextMain, slots: nextSlots,
         handoffs: putBy(proj.handoffs, switchedH, 'handoffId'),
-        mainEvents: [...(proj.mainEvents ?? []), takeEv],
+        mainEvents: [...endHandoffData(proj.mainEvents ?? [], h.handoffId, 'CONFIRMED'), takeEv],
       }, d);
       const failed = [];
       for (const { rid, ev: mwEv } of mwList) {
@@ -850,17 +883,14 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
     const badReason = proj.status === 'CLOSED' || isProjectLocked(proj) ? 'CLOSING'
       : (!seat || seat.state !== 'ACTIVE' || !eqId(seat.sessionId, h.from)) ? 'SEAT_CHANGED' : null;
     if (badReason) {
-      await writeProj(sdir, setHandoff(proj, h, 'DISCARDED', badReason), d);
+      await writeProj(sdir, discardHandoffWithData(proj, h, badReason), d);
       return { kind: 'nack', reason: 'HANDOFF_DISCARDED' };
     }
     const now = d.now(), sender = redactFn(proj.name);
     const openSet = new Set((h.openAtStart ?? []).map((x) => x.toLowerCase())), beforeSet = new Set((h.beforeStart ?? []).map((x) => x.toLowerCase()));
     const copies = [];
-    const nextEvents = (seat.events ?? []).map((ev) => {
+    const nextEvents = endHandoffData((seat.events ?? []).map((ev) => {
       if (ev.request) return ev.endState ? ev : { ...ev, state: 'DONE', endState: 'FAILED(SWITCHED)' };
-      if (!ev.endState && ev.typ === 'HANDOFF_DATA' && eqId(ev.handoffId, h.handoffId)) {
-        return { ...ev, state: 'DONE', endState: 'CONFIRMED' };
-      }
       if ((ev.typ !== 'WORK' && ev.typ !== 'ANSWER') || !eqId(ev.target?.sessionId, h.from)
         || (!openSet.has(ev.eventId.toLowerCase()) && beforeSet.has(ev.eventId.toLowerCase()))) return ev;
       let base = stripCopyOf(bodyTextOf(ev.body));
@@ -872,7 +902,7 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
       copies.push(makeSlotEv(ev.typ, proj, seat, d.randomUUID(), now, sender, `copy_of=${ev.eventId}\n\n${base}`,
         { targetId: h.to, copyOf: ev.eventId }));
       return ev.endState ? ev : { ...ev, state: 'DONE', endState: 'REDIRECTED' };
-    });
+    }), h.handoffId, 'CONFIRMED');
     const predRelId = d.randomUUID();
     const predRelText = [
       `project=${sender}`,

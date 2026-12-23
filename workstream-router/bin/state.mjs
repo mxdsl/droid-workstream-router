@@ -218,6 +218,8 @@ export async function scanOutboxRecords(dir, deps) {
   return out;
 }
 
+const CHECK_DIR_CONCURRENCY = 8;
+
 async function checkDirVersions(dir, sub, deps, outbox = null) {
   const pm = pathMod(deps.platform);
   const subDir = pm.join(dir, sub);
@@ -228,9 +230,29 @@ async function checkDirVersions(dir, sub, deps, outbox = null) {
     if (isEnoent(e)) return;
     fail('NOT_WRITABLE', 6, `Cannot read ${sub} directory`);
   }
-  for (const n of names.filter((x) => x.toLowerCase().endsWith('.json')).sort()) {
-    const data = await checkJsonVersion(pm.join(subDir, n), deps);
-    if (data !== null && outbox && OUTBOX_RE.test(n)) outbox.push(data);
+  const files = names.filter((x) => x.toLowerCase().endsWith('.json')).sort();
+  if (!files.length) return;
+  const results = outbox ? new Array(files.length).fill(null) : null;
+  let next = 0;
+  let firstErrIdx = Infinity;
+  let firstErr;
+  const worker = async () => {
+    while (firstErrIdx === Infinity && next < files.length) {
+      const i = next++;
+      const name = files[i];
+      try {
+        const data = await checkJsonVersion(pm.join(subDir, name), deps);
+        if (results && data !== null && OUTBOX_RE.test(name)) results[i] = data;
+      } catch (e) {
+        if (i < firstErrIdx) { firstErrIdx = i; firstErr = e; }
+      }
+    }
+  };
+  // Drain started workers before throwing so no reader stays open on Windows and an earlier file's error still wins.
+  await Promise.all(Array.from({ length: Math.min(CHECK_DIR_CONCURRENCY, files.length) }, () => worker()));
+  if (firstErrIdx !== Infinity) throw firstErr;
+  if (results) {
+    for (const data of results) if (data !== null) outbox.push(data);
   }
 }
 
@@ -342,6 +364,20 @@ export function lockPipeName(realDir) {
   return `\\\\.\\pipe\\droid-wsr-${h}`;
 }
 
+// Linux abstract socket: the kernel frees it when the holder ends. The name fills the whole
+// address (108 bytes with the leading NUL), because Node 20 pads a shorter name with NUL bytes
+// and later versions do not: two Node versions would then lock two different sockets.
+function lockSocketName(realDir) {
+  const h = createHash('sha256').update(realDir, 'utf8').digest('hex');
+  return `\0droid-wsr-${h}`.padEnd(108, '0');
+}
+
+// Before 20.8 Node cuts an abstract socket name at the NUL or rejects it.
+function hasAbstractSockets() {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  return major > 20 || (major === 20 && minor >= 8);
+}
+
 async function assertNoLinks(dir, deps) {
   const pm = pathMod(deps.platform);
   const locks = await lstatOrNull(deps.fs, pm.join(dir, 'locks'), 'Cannot inspect state lock');
@@ -352,12 +388,17 @@ async function assertNoLinks(dir, deps) {
 }
 
 async function lockTarget(dir, deps) {
-  if (deps.platform !== 'win32' && deps.platform !== 'darwin') {
+  const { platform } = deps;
+  if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') {
     fail('UNSAFE_LOCK', 7, 'No OS state lock on this platform');
   }
+  if (platform === 'linux' && !hasAbstractSockets()) {
+    fail('UNSAFE_LOCK', 7, 'The state lock on Linux needs Node 20.8 or newer');
+  }
   await assertNoLinks(dir, deps);
-  if (deps.platform === 'darwin') return {};
-  return { pipe: lockPipeName(await realPathOf(dir, deps)) };
+  if (platform === 'darwin') return {};
+  const realDir = await realPathOf(dir, deps);
+  return { pipe: platform === 'linux' ? lockSocketName(realDir) : lockPipeName(realDir) };
 }
 
 // The state directory may not exist yet: resolve the nearest existing ancestor and keep the rest.

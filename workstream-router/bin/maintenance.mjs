@@ -80,10 +80,14 @@ export async function runPreCommandMaintenance(
   if (cmd !== 'handoff abort') {
     try {
       const finalized = await finalizeBlockedOutbox(ctx);
-      if (finalized.length) ctx.outbox = await scanOutbox(dir, d);
+      if (finalized.length) {
+        if (!ctx.holdReports) reports.push(...finalized);
+        ctx.outbox = await scanOutbox(dir, d);
+      }
       if (cmd === 'uninstall') {
-        reports.push(...await takeHeldReports(ctx));
+        // A report saved since the command's first read must not wait: there may be no next command.
         let cur = await scanOutbox(dir, d);
+        reports.push(...await takeHeldReports({ ...ctx, outbox: cur }));
         let due = selectDue(await filterUnblockedOutbox(dir, cur, d), d.now(), { checkProjectId: true });
         const dueAtStart = due.deadlines.length + due.firsts.length + due.retries.length;
         const maxPasses = Math.ceil(dueAtStart / MAX_DUE_RETRIES) + 1;

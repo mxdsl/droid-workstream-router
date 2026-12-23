@@ -5,7 +5,7 @@ export function runHook({
   wsrPath,
   env = process.env,
 } = {}) {
-  if (platform !== 'win32' && platform !== 'darwin') return false;
+  if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') return false;
   const child = spawn(execPath, [wsrPath, 'tick'], {
     detached: true,
     stdio: 'ignore',
