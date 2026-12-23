@@ -45,6 +45,7 @@ export const MESSAGE_FILE_RULE = 'Store message files in the folder printed by `
 export const WAIT_BRIEF = [
   'You were started by the Workstream Router as a team member. Reply only with READY and wait.',
   'Do not start any work until a router message assigns it.'
+    + ' Before your first router call, load the skill `workstream-router`: it shows how to call `wsr` and how to send text.'
     + ' When a message begins with "[wsr/1 ", write it unchanged to a file with a file tool, never through a shell string,'
     + ' run `wsr receive --file <path>` and follow the result. '
     + MESSAGE_FILE_RULE,
