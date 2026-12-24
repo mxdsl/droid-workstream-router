@@ -148,7 +148,7 @@ Windows PowerShell 5.1 pipes text as ASCII by default, which turns all other cha
 
 - Name every file in that folder using the first 8 characters of your session id and a random part (for example `<sid8>-<rand>.txt`); never overwrite an existing file, and use one file per target.
 - Files directly inside `messages/` are deleted automatically once the command has used them. This depends on the command's own result; results of other messages reported in the same run do not count, even if they change the exit code. `wsr send --file`, `wsr question --file` and `wsr answer --file` delete the file when their own result is 0 or 3, `wsr team add --text-file` when it is 0, and `wsr receive --file` when the message was consumed.
-- If the first send attempt made by `wsr answer` itself is rejected (`FAILED(AUTH)` or `FAILED(NO_ACCESS)`), the question reopens and the `--file` input is kept, so you can answer again. A held answer (exit 3, sent later) stays locked even if that later send is rejected.
+- If the first send attempt made by `wsr answer` itself is rejected (`FAILED(AUTH)` or `FAILED(NO_ACCESS)`), the question reopens and the `--file` input is kept; tell the user before you answer again. A held answer (exit 3, sent later) stays locked even if that later send is rejected.
 - Handoff record files (`wsr handoff new --file`, `wsr handoff start --file`) are never deleted on use; writing runs sweep regular files directly in `messages/` older than 7 days (once per run, never sweeping the run's own input file).
 - If `messages/` is a symlink, junction, non-directory, or resolves outside the state directory, `wsr messages` exits `7` (`UNSAFE_MESSAGES_DIR`) and deletion/sweep silently do nothing.
 
@@ -208,7 +208,7 @@ To hand an active child seat to a new session without losing open work or questi
 5. The predecessor runs `wsr archive-self`, and the tick on the project host verifies local `archivedAt` evidence and absence from the home list to report the outcome once to the main.
 
 - **Restart recovery:** On any predecessor report other than `archived` (`is not archived`, `could not be checked`, or `did not confirm the release`), restart the predecessor session so it loads the updated router; if the release retry no longer arrives, run `wsr detach` and `wsr archive-self` in that session (or archive it manually in the Factory app).
-- **Exit behavior & copies:** `wsr handoff ask`, `wsr handoff start`, `wsr handoff new`, and `wsr handoff confirm` reflect delivery outcomes (`0` on `CONFIRMED`, `3` while open or unclear, `4` on `PROVEN_IN_HISTORY` or `UNVERIFIABLE`, `1` on failure), with `handoff new` always ending with `handoff <id8> state=<state>`. `wsr team release <seat>` refuses with exit `7` (`OPEN_COPIES`) while copies are open unless `--discard-copies` is passed.
+- **Exit behavior & copies:** `wsr handoff ask` exits `0` once its request is accepted (`3` if not sent yet, unclear, or held; `1` on failure; a report about an older message can still raise the exit code). `wsr handoff start`, `wsr handoff new`, and `wsr handoff confirm` reflect delivery outcomes (`0` on `CONFIRMED`, `3` while open or unclear, `4` on `PROVEN_IN_HISTORY` or `UNVERIFIABLE`, `1` on failure), with `handoff new` always ending with `handoff <id8> state=<state>`. `wsr team release <seat>` refuses with exit `7` (`OPEN_COPIES`) while copies are open unless `--discard-copies` is passed.
 - **Limits:**
   - Archive verification only covers predecessors on the project host — for a predecessor on another machine, the main reports `could not be checked` (limit 1).
   - A complete search can still miss a session created with server delay or after a crash, leaving two started sessions; only the offered session gets the role, the other stays blocked from `wsr handoff start` while its marker remains in the title, and `wsr handoff` lists the marker for 7 days even after an empty search — unless the first empty search runs more than 7 days after `createdAt` (limit 3).
@@ -285,10 +285,10 @@ Revert the squash commit of the pull request that added the plugin, or run `wsr 
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Success or `CONFIRMED` |
+| 0 | Success, sent (`wsr send`, `wsr question`, `wsr answer`, `wsr handoff ask`), or `CONFIRMED` |
 | 1 | Error or `FAILED` |
 | 2 | Wrong call |
-| 3 | No final state yet |
+| 3 | No final state yet; after sending, do not send again on exit 3 (on your own, send only a plain `wsr send` message again, once, after the router reports `FAILED` or `not sent:`; `not sent yet` means the router still retries) |
 | 4 | `PROVEN_IN_HISTORY` or `UNVERIFIABLE` |
 | 5 | Newer format or protocol version |
 | 6 | State not writable |

@@ -6,7 +6,7 @@ import {
 } from './state.mjs';
 import {
   MAX_ATTEMPTS, MAX_DUE_RETRIES, UUID_RE, buildReply, checkHistory, decide, exitOf,
-  filterUnblockedOutbox, normalizeText, recordReply, runAttempt, selectDue, sendOne,
+  filterUnblockedOutbox, makeReport, normalizeText, recordReply, runAttempt, selectDue, sendOne,
 } from './delivery.mjs';
 import { HANDOFF_DATA_MAX_BYTES, findActiveMainProject, matchesSenderRecord, parseIncoming, presentMessage, readSession } from './receive.mjs';
 import { POLL_LIMIT_MS, buildCheck, readCheckAnswer, restCause, verifyModel } from './models.mjs';
@@ -493,8 +493,7 @@ export async function takeHeldSlotReports(ctx) {
         if (!p || !s) continue;
         const { reportPending, ...rest } = ev;
         await saveRole(sdir, p, putEv(s, rest), d);
-        out.push({ eventId: rest.eventId, typ: rest.typ, target: rest.target,
-          endState: rest.endState, exit: exitOf(rest), deadlineAt: rest.deadlineAt });
+        out.push(makeReport(rest));
       }
     } catch (err) { err.reports = [...out, ...(err.reports ?? [])]; throw err; }
     return out;
@@ -505,8 +504,6 @@ export async function processDueSlots(ctx) {
   const { deadlines, firsts, retries, releases } = await slotDueFor(ctx, await countOutboxRetries(ctx));
   if (!deadlines.length && !firsts.length && !retries.length && !releases.length) return [];
   const d = ctx.deps, key = keyOf(d), reports = [];
-  const rep = (ev) => ({ eventId: ev.eventId, typ: ev.typ, target: ev.target,
-    endState: ev.endState, exit: exitOf(ev), deadlineAt: ev.deadlineAt });
   const hold = (ev) => (ctx.holdReports ? { ...ev, reportPending: true } : ev);
   const load = async (sdir, { pid, rid, ev: cand }, allowClosed = false) => {
     const p = await readProject(sdir, pid, d);
@@ -522,7 +519,7 @@ export async function processDueSlots(ctx) {
   const finishUntil = async (sdir, { p, s, ev, h }) => {
     const next = hold({ ...ev, state: 'DONE', endState: 'FAILED(DEADLINE)' });
     await writeProj(sdir, maybeCompleteMainHandoffs(putRole(setHandoff(p, h, 'DISCARDED', 'DEADLINE'), putEv(s, next)), d).proj, d);
-    reports.push(rep(next));
+    reports.push(makeReport(next));
   };
   const finish = async (sdir, { p, s, ev }, dec) => {
     const next = hold({
@@ -530,11 +527,11 @@ export async function processDueSlots(ctx) {
       ...(ev.typ === 'PREDECESSOR_RELEASE' ? { endedAt: d.now().toISOString() } : {}),
     });
     await writeProj(sdir, maybeCompleteMainHandoffs(syncHandoffEnd(putRole(p, applyEv(s, next)), next), d).proj, d);
-    reports.push(rep(next));
+    reports.push(makeReport(next));
   };
   const attempt = async (sdir, { p, s, ev }) => {
     const next = await runAttempt(sdir, ev, ctx.rest, d, { save: saveEv(sdir, p.projectId, s.roleId), holdReports: ctx.holdReports });
-    if (next.endState) reports.push(rep(next));
+    if (next.endState) reports.push(makeReport(next));
   };
   const isRel = (it) => it.ev.typ === 'RELEASE' || it.ev.typ === 'PREDECESSOR_RELEASE';
   const nonReleaseFirsts = firsts.filter((it) => !isRel(it));

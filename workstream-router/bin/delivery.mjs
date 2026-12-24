@@ -15,7 +15,7 @@ export const MAX_DUE_RETRIES = 10;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REASON_RE = /^[A-Z_]{1,32}$/;
 const NOT_SENT_ERRNOS = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
-const NOT_ACCEPTED = new Set(['not_sent', '404']);
+export const NOT_ACCEPTED = new Set(['not_sent', '404']);
 
 export const normalizeText = (text) => String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 export const extractMessages = (d) => (Array.isArray(d) ? d : (d?.messages ?? d?.items ?? d?.data ?? []));
@@ -95,6 +95,66 @@ export function decide(event, now, { kind = event?.kind ?? 'free' } = {}) {
     return { action: 'open', deadlineAt: event.deadlineAt, nextRetryAt: dueMs < deadlineMs ? new Date(dueMs).toISOString() : null };
   }
   return { action: 'open', deadlineAt: event.deadlineAt, nextRetryAt: null };
+}
+
+// Allowlists of `unknown` outcomes that certainly did not reach the target:
+// HTTP rejections before delivery, and network/TLS errors before a connection stands.
+const REFUSED_HTTP_STATUSES = new Set([
+  400, 401, 402, 403, 404, 405, 406, 410, 411, 413, 414, 415, 422, 429, 431,
+]);
+const PRE_CONNECT_ERRNOS = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_UNTRUSTED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+const REPORT_REFUSAL_TYPES = new Set(['MSG', 'QUESTION', 'ANSWER']);
+
+function isCertainlyNotArrived(a) {
+  if (!a || typeof a !== 'object') return false;
+  if (NOT_ACCEPTED.has(a.class)) return true;
+  if (a.class !== 'unknown') return false;
+  if (typeof a.status === 'number' && REFUSED_HTTP_STATUSES.has(a.status)) return true;
+  if (!a.status && typeof a.errno === 'string' && PRE_CONNECT_ERRNOS.has(a.errno)) return true;
+  return false;
+}
+
+export function notArrivedReason(a) {
+  if (!isCertainlyNotArrived(a)) return null;
+  if (typeof a.status === 'number' && a.status > 0) return `refused by the server (HTTP ${a.status})`;
+  if (typeof a.errno === 'string' && a.errno) return `no connection (${a.errno})`;
+  return null;
+}
+
+function allAttemptsOf(ev) {
+  const prev = Array.isArray(ev?.redirects)
+    ? ev.redirects.flatMap((r) => (Array.isArray(r?.attempts) ? r.attempts : []))
+    : [];
+  const cur = Array.isArray(ev?.attempts) ? ev.attempts : [];
+  return [...prev, ...cur];
+}
+
+export function allNotArrivedReason(ev) {
+  const all = allAttemptsOf(ev);
+  if (!all.length || !all.every(isCertainlyNotArrived)) return null;
+  return notArrivedReason(all.at(-1));
+}
+
+export function refusalInfo(ev) {
+  if (!ev || ev.endState !== 'UNVERIFIABLE') return null;
+  if (!REPORT_REFUSAL_TYPES.has(ev.typ ?? 'MSG')) return null;
+  const reason = allNotArrivedReason(ev);
+  if (!reason) return null;
+  const all = allAttemptsOf(ev);
+  const alreadyReported = (ev.typ ?? 'MSG') === 'MSG' && (ev.kind ?? 'free') === 'free'
+    && ev.projectId === '-' && all.length === 1 && all[0]?.class === 'unknown';
+  return { reason, alreadyReported };
+}
+
+export function reportExitOf(report, sentIsSuccess = false) {
+  if (sentIsSuccess && report?.refusal) return report.refusal.alreadyReported ? 0 : 1;
+  return report?.exit;
 }
 
 function classifyError(k, at, err) {
@@ -245,7 +305,18 @@ export async function filterUnblockedOutbox(dir, events, deps) {
   return out;
 }
 
-const makeReport = (ev) => ({ eventId: ev.eventId, typ: ev.typ, target: ev.target, endState: ev.endState, exit: exitOf(ev), deadlineAt: ev.deadlineAt });
+export function makeReport(ev) {
+  const refusal = refusalInfo(ev);
+  return {
+    eventId: ev.eventId,
+    typ: ev.typ,
+    target: ev.target,
+    endState: ev.endState,
+    exit: exitOf(ev),
+    deadlineAt: ev.deadlineAt,
+    ...(refusal ? { refusal } : {}),
+  };
+}
 
 export async function finalizeBlockedOutbox(ctx, { silentBusy = false, includeInvalidProject = false } = {}) {
   const candidates = [];

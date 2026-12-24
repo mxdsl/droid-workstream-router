@@ -4,7 +4,7 @@ import {
 } from './state.mjs';
 import {
   MAX_DUE_RETRIES, filterUnblockedOutbox, finalizeBlockedOutbox,
-  listDue, scanOutbox, selectDue, takeHeldReports,
+  listDue, reportExitOf, scanOutbox, selectDue, takeHeldReports,
 } from './delivery.mjs';
 import { ModelError } from './models.mjs';
 import {
@@ -104,7 +104,8 @@ export async function runPreCommandMaintenance(
   let reportExit = 0;
   for (const r of reports) {
     onReport?.(r);
-    if (typeof r?.exit === 'number' && r.exit > reportExit) reportExit = r.exit;
+    const ex = reportExitOf(r, ctx.deps?.sentIsSuccess);
+    if (typeof ex === 'number' && ex > reportExit) reportExit = ex;
   }
   await clearCompletedMainReservation(
     ctx,

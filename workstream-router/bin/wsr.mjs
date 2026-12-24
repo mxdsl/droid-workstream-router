@@ -9,8 +9,8 @@ import {
   syncCodeVersion, updateJson, withState,
 } from './state.mjs';
 import {
-  MAX_ATTEMPTS, UUID_RE, buildMessage, decide, exitOf, extractMessages,
-  listDue, msgText, normalizeText, pathMod, processDue, scanOutbox, sendOne,
+  MAX_ATTEMPTS, NOT_ACCEPTED, UUID_RE, allNotArrivedReason, buildMessage, decide, exitOf, extractMessages,
+  listDue, msgText, normalizeText, notArrivedReason, pathMod, processDue, refusalInfo, scanOutbox, sendOne,
 } from './delivery.mjs';
 import { findActiveMainProject, liveHandoff, parseIncoming, readSession, runDetach, runReceive } from './receive.mjs';
 import { ModelError, flushModelCache, prepareModelSet, resolveModel, runModelSet } from './models.mjs';
@@ -275,13 +275,55 @@ const jsonEvent = (ev) => ({
   state: ev.state, endState: ev.endState, deadlineAt: ev.deadlineAt, attempts: ev.attempts?.length ?? 0,
 });
 
-function formatEventLine(ev, now) {
-  const head = `${safeText(ev.eventId)} ${safeText(ev.typ ?? 'MSG')} to "${safeText(ev.target?.name ?? ev.target?.sessionId ?? '-')}": `;
+const eventHead = (ev) => `${safeText(ev.eventId)} ${safeText(ev.typ ?? 'MSG')} to "${safeText(ev.target?.name ?? ev.target?.sessionId ?? '-')}": `;
+
+function formatEventLine(ev, now, sentIsSuccess = false) {
+  const head = eventHead(ev);
   if (ev.endState) {
+    if (sentIsSuccess) {
+      const ref = ev.refusal ?? refusalInfo(ev);
+      if (ref) {
+        return `${head}not sent: ${safeText(ref.reason)}.${ref.alreadyReported ? ' Already reported when you sent it.' : ''}`;
+      }
+    }
     return `${head}${safeText(ev.endState)}${ev.endState === 'PROVEN_IN_HISTORY' ? ' (without processing confirmation)' : ''}`;
   }
   const retry = decide(ev, now).nextRetryAt;
   return `${head}open until ${safeText(ev.deadlineAt ?? '-')}${retry ? `, retry after ${safeText(retry)}` : ''}`;
+}
+
+function sendExitOf(ev, now, sentIsSuccess) {
+  if (sentIsSuccess && !ev?.endState) {
+    const last = ev?.attempts?.at(-1);
+    if (last?.class === 'accepted') return EXIT.OK;
+    if (last?.class === 'unknown' && notArrivedReason(last) && !decide(ev, now).nextRetryAt) {
+      return EXIT.FAIL;
+    }
+  }
+  return exitOf(ev);
+}
+
+function formatSendEventLine(ev, now, sentIsSuccess) {
+  if (!sentIsSuccess || ev?.endState) return formatEventLine(ev, now, sentIsSuccess);
+  const last = ev?.attempts?.at(-1);
+  const cls = last?.class;
+  const head = eventHead(ev);
+  if (cls === 'accepted') return `${head}sent. Do not send it again.`;
+  if (NOT_ACCEPTED.has(cls)) {
+    const retry = decide(ev, now).nextRetryAt;
+    if (retry) return `${head}not sent yet; the router retries after ${safeText(retry)}. Do not send it again.`;
+    return formatEventLine(ev, now);
+  }
+  if (cls === 'unknown') {
+    const reason = notArrivedReason(last);
+    if (reason) {
+      const retry = decide(ev, now).nextRetryAt;
+      if (retry) return `${head}not sent yet: ${safeText(reason)}; the router retries after ${safeText(retry)}. Do not send it again.`;
+      return `${head}not sent: ${safeText(reason)}.`;
+    }
+    return `${head}unclear whether it arrived (open until ${safeText(ev.deadlineAt ?? '-')}). Do not send it again.`;
+  }
+  return formatEventLine(ev, now);
 }
 
 const defaultExecFile = (cmd, args, opts) => new Promise((resolve, reject) => {
@@ -498,14 +540,14 @@ export async function runCli(argv, deps = {}) {
     ctx.format = format;
     const reportLine = (line) => { if (opts.json) d.err(errLine(line)); else out(line); };
     const reportPartial = (items, err) => {
-      if (Array.isArray(items)) for (const ev of items) reportLine(formatEventLine(ev, d.now()));
-      if (err?.event) reportLine(`${formatEventLine(err.event, d.now())} (result not saved)`);
+      if (Array.isArray(items)) for (const ev of items) reportLine(formatEventLine(ev, d.now(), d.sentIsSuccess));
+      if (err?.event) reportLine(`${formatEventLine(err.event, d.now(), d.sentIsSuccess)} (result not saved)`);
     };
     const reportExit = await runPreCommandMaintenance(ctx, {
       cmd,
       ownId,
       parsed,
-      onReport: (r) => reportLine(formatEventLine(r, d.now())),
+      onReport: (r) => reportLine(formatEventLine(r, d.now(), d.sentIsSuccess)),
       onHint: (h) => reportLine(h),
       onReportPartial: reportPartial,
       onFlushRest: (err) => d.err(errLine(`${err.code}: ${err.message}`)),
@@ -523,8 +565,12 @@ export async function runCli(argv, deps = {}) {
       if (opts.json) d.out(safeJson(redactValue({ events: open.map(jsonEvent) })));
       else if (!open.length) out('no open events');
       else for (const ev of open) {
-        const retry = decide(ev, d.now()).nextRetryAt;
-        out(`open ${safeText(ev.eventId)} ${safeText(ev.typ ?? 'MSG')} to "${safeText(ev.target?.name ?? ev.target?.sessionId ?? '-')}": attempts ${ev.attempts?.length ?? 0}/${MAX_ATTEMPTS}, expires ${safeText(ev.deadlineAt ?? '-')}${retry ? `, retry after ${safeText(retry)}` : ''}`);
+        const dec = decide(ev, d.now());
+        const retry = dec.nextRetryAt;
+        const refused = d.sentIsSuccess && !retry && dec.action !== 'retry'
+          && (ev.typ ?? 'MSG') === 'MSG' && (ev.kind ?? 'free') === 'free'
+          ? allNotArrivedReason(ev) : null;
+        out(`open ${safeText(ev.eventId)} ${safeText(ev.typ ?? 'MSG')} to "${safeText(ev.target?.name ?? ev.target?.sessionId ?? '-')}": attempts ${ev.attempts?.length ?? 0}/${MAX_ATTEMPTS}, expires ${safeText(ev.deadlineAt ?? '-')}${retry ? `, retry after ${safeText(retry)}` : ''}${refused ? `, not sent: ${safeText(refused)}` : ''}`);
       }
     } else if (cmd === 'status') {
       const { sessionId } = ctx, s = (await rest.getSession(sessionId)).data, obj = s?.session ?? s?.data ?? s ?? {};
@@ -568,10 +614,11 @@ export async function runCli(argv, deps = {}) {
         reportPartial(done, err);
         throw err;
       }
-      for (const ev of events) cmdExit = Math.max(cmdExit, exitOf(ev));
+      const now = d.now();
+      for (const ev of events) cmdExit = Math.max(cmdExit, sendExitOf(ev, now, d.sentIsSuccess));
       consumed = cmdExit === EXIT.OK || cmdExit === EXIT.PENDING;
       if (opts.json) d.out(safeJson(redactValue({ events: events.map(jsonEvent) })));
-      else for (const ev of events) out(formatEventLine(ev, d.now()));
+      else for (const ev of events) out(formatSendEventLine(ev, now, d.sentIsSuccess));
     } else if (cmd === 'model set') {
       const res = await runModelSet(ctx, {
         sessionId: opts.sessionId, model: ctx.model,
@@ -615,11 +662,12 @@ export async function runCli(argv, deps = {}) {
     } else if (cmd === 'handoff ask') {
       let r;
       try { r = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
-      cmdExit = exitOf(r.ev);
+      const now = d.now();
+      cmdExit = sendExitOf(r.ev, now, d.sentIsSuccess);
       if (opts.json) d.out(safeJson(redactValue({ seat: r.slot8, passcode: r.passcode, event: jsonEvent(r.ev) })));
       else {
         if (r.held) out(`event ${r.ev.eventId.slice(0, 8).toLowerCase()} waits until seat ${r.slot8} confirms the main change`);
-        else out(formatEventLine(r.ev, d.now()));
+        else out(formatSendEventLine(r.ev, now, d.sentIsSuccess));
         out(`handoff ask seat=${r.slot8} passcode=${r.passcode}`);
       }
     } else if (cmd === 'handoff main-switch') {
@@ -662,10 +710,11 @@ export async function runCli(argv, deps = {}) {
     } else if (cmd === 'question') {
       let ev;
       try { ev = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
-      cmdExit = exitOf(ev);
+      const now = d.now();
+      cmdExit = sendExitOf(ev, now, d.sentIsSuccess);
       consumed = cmdExit === EXIT.OK || cmdExit === EXIT.PENDING;
       if (opts.json) d.out(safeJson(redactValue(jsonEvent(ev))));
-      else out(formatEventLine(ev, d.now()));
+      else out(formatSendEventLine(ev, now, d.sentIsSuccess));
     } else if (cmd === 'questions') {
       const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
       const qs = [...(ctx.proj.questions ?? [])].sort((a, b) =>
@@ -689,8 +738,8 @@ export async function runCli(argv, deps = {}) {
     } else if (cmd === 'answer') {
       let r;
       try { r = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
-      const s8 = r.seat.roleId.slice(0, 8).toLowerCase();
-      cmdExit = exitOf(r.ev);
+      const s8 = r.seat.roleId.slice(0, 8).toLowerCase(), now = d.now();
+      cmdExit = sendExitOf(r.ev, now, d.sentIsSuccess);
       consumed = cmdExit === EXIT.OK || cmdExit === EXIT.PENDING;
       if (opts.json) {
         d.out(safeJson(redactValue({
@@ -699,7 +748,7 @@ export async function runCli(argv, deps = {}) {
       } else {
         out(safeText(`answer: question=${r.question.questionId} seat=${s8} source=${opts.source}`));
         if (r.held) out(`event ${r.ev.eventId.slice(0, 8).toLowerCase()} waits until seat ${s8} confirms the main change`);
-        else out(formatEventLine(r.ev, d.now()));
+        else out(formatSendEventLine(r.ev, now, d.sentIsSuccess));
       }
     } else if (cmd === 'detach') {
       cmdExit = await runDetach(ctx, { out, safeText });
@@ -837,5 +886,6 @@ export function isCliEntrypoint(argv1, moduleUrl, deps = {}) {
 if (isCliEntrypoint(process.argv[1], import.meta.url)) {
   process.exitCode = await runCli(process.argv.slice(2), {
     updateCheck: defaultUpdateCheck(fileURLToPath(import.meta.url), CODE_VERSION),
+    sentIsSuccess: true,
   });
 }

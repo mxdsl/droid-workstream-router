@@ -40,7 +40,7 @@ description: Use whenever a message begins with "[wsr/1 ", at the start of every
 
 Templates: the built-in catalog is `${DROID_PLUGIN_ROOT}/catalog/templates.json`. An entry with the same `id` in `catalog.json` in the state directory replaces it. `custom` has no text; use it with `--text-file`.
 
-Exit codes: 0 done, 1 failed, 2 wrong call, 3 not finished yet, 4 found in the history without confirmation or cannot be proven, 5 newer format (after an update, restart this session to pick up the new version), 6 state not writable, 7 refused (`REQUIRES_FORCE`, `CLOSING`, `HANDOFF_OPEN`, `HANDOFF_IN_PROGRESS`, `NO_HANDOFF`, `OPEN_COPIES`, `LOCK_BUSY`, `UNSAFE_LOCK`, `UNSAFE_MESSAGES_DIR`), 8 old state format (`OUTDATED_FORMAT`: back up the state folder by moving it elsewhere, then run `wsr start`). On exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later; the OS frees the lock automatically when the holding process ends. On unsupported systems, and on Linux with Node older than 20.8, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`.
+Exit codes: 0 done (after sending: sent; do not send again), 1 failed, 2 wrong call, 3 not finished yet (do not send again), 4 found in the history without confirmation or cannot be proven, 5 newer format (after an update, restart this session to pick up the new version), 6 state not writable, 7 refused (`REQUIRES_FORCE`, `CLOSING`, `HANDOFF_OPEN`, `HANDOFF_IN_PROGRESS`, `NO_HANDOFF`, `OPEN_COPIES`, `LOCK_BUSY`, `UNSAFE_LOCK`, `UNSAFE_MESSAGES_DIR`), 8 old state format (`OUTDATED_FORMAT`: back up the state folder by moving it elsewhere, then run `wsr start`). On exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command later; the OS frees the lock automatically when the holding process ends. On unsupported systems, and on Linux with Node older than 20.8, commands that need the router's state lock end with exit 7 `UNSAFE_LOCK`.
 
 ## Sending
 
@@ -65,6 +65,8 @@ wsr-check: é€漢 \\
 ```
 
 Keep the `wsr-check` line exactly as shown. The router removes it, and sends nothing if the shell damaged it. The line belongs to Windows, not to PowerShell: in Git Bash on Windows use the bash form with the `wsr-check` line as the first line of the text. If the router still refuses the line, use a message file and `--file`. `wsr question -` and `wsr answer <id> --source <...> -` take text the same way. If a line of the text starts with `'@`, PowerShell would end the text there: write the text to a message file and run `wsr send <target> --file <path>` instead.
+
+After sending (`wsr send <target> -`, `wsr question -`, `wsr answer <id> --source <...> -`, `wsr handoff ask <seat>`), exit 0 means sent; do not send again on exit 0 or 3. Only a plain `wsr send` message may be sent again, and only once, after the router reports it as `FAILED` or `not sent:`; a repeated report about the same message is no reason to send it again. Never send a question, an answer or a handoff request again on your own, because the router may still deliver it: tell the user. `not sent yet` means that the router still retries.
 
 ## Model switches
 
