@@ -512,7 +512,8 @@ async function checkMessagesDirSafe(dir, deps) {
   }
 }
 
-export async function removeMessageFile(filePath, dir, deps) {
+// Deletes the file only while it still holds `consumed`, the bytes this run read.
+export async function removeMessageFile(filePath, dir, deps, consumed) {
   if (typeof filePath !== 'string' || !filePath) return false;
   try {
     const safe = await checkMessagesDirSafe(dir, deps);
@@ -522,6 +523,7 @@ export async function removeMessageFile(filePath, dir, deps) {
     const realFile = await deps.fs.realpath(filePath);
     const pm = pathMod(deps.platform);
     if (normReal(pm.dirname(realFile), deps.platform) !== normReal(safe.realMsgs, deps.platform)) return false;
+    if (!Buffer.from(await deps.fs.readFile(realFile)).equals(consumed)) return false;
     await deps.fs.unlink(realFile);
     return true;
   } catch {
