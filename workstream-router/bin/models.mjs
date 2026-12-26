@@ -1,7 +1,7 @@
 import { constants as fsConstants } from 'node:fs';
 import { RestError } from './rest.mjs';
 import {
-  STATE_DIR_NAME, StateError, checkStateDir, eqId, isPlainObject, isProjectLocked, pathMod,
+  STATE_DIR_NAME, StateError, assertNotLocked, checkStateDir, eqId, isPlainObject, pathMod,
   readProjectRecord, scanProjectRecords, withState, writeJsonAtomic,
 } from './state.mjs';
 import { buildMessage, extractMessages, msgText } from './delivery.mjs';
@@ -357,7 +357,7 @@ async function assertRelevantUnlocked(dir, relevantPids, sessionId, deps, { resc
   }
   for (const pid of relevantPids) {
     const p = await readProjectRecord(dir, pid, deps);
-    if (isProjectLocked(p)) throw new StateError('CLOSING', 7, 'Project is closing');
+    assertNotLocked(p);
   }
 }
 

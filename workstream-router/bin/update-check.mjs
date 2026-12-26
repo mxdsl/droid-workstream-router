@@ -54,7 +54,9 @@ const isValidRef = (v) => typeof v === 'string' && REF_RE.test(v)
   && !v.endsWith('/') && !v.endsWith('.') && !v.endsWith('.lock')
   && !v.split('/').some((s) => !s || s.startsWith('.') || s.endsWith('.lock'));
 
-async function resolveSource(stateDir, deps, uc) {
+// Which marketplace installed the plugin that is running: Droid caches it under <marketplace>-<hash>, and
+// exactly one known_marketplaces record has that name. Null when that cannot be told.
+async function findMarketplace(stateDir, deps, uc) {
   if (typeof uc?.pluginRoot !== 'string' || !uc.pluginRoot) return null;
   const pm = pathMod(deps.platform);
   const root = pm.resolve(uc.pluginRoot);
@@ -71,8 +73,19 @@ async function resolveSource(stateDir, deps, uc) {
     try { data = JSON.parse(await deps.fs.readFile(pm.join(kmDir, name), 'utf8')); } catch { continue; }
     if (isPlainObject(data) && data.name === marketplace) matches.push(data);
   }
-  if (matches.length !== 1) return null;
-  const src = matches[0].entry?.source;
+  return matches.length === 1 ? { marketplace, record: matches[0] } : null;
+}
+
+export async function installedPluginId(stateDir, deps) {
+  const found = await findMarketplace(stateDir, deps, deps.updateCheck);
+  return found && `workstream-router@${found.marketplace}`;
+}
+
+async function resolveSource(stateDir, deps, uc) {
+  const found = await findMarketplace(stateDir, deps, uc);
+  if (!found) return null;
+  const { marketplace, record } = found;
+  const src = record.entry?.source;
   if (!isPlainObject(src) || src.source !== 'github' || !isValidRepo(src.repo)) return null;
   let ref = null;
   if (src.ref !== undefined && src.ref !== null) {

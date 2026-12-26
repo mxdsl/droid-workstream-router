@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { RestError, UNSAFE_CHAR_RE, createRest, redact } from './rest.mjs';
 import {
   CODE_VERSION, StateError, UNINSTALL_MARK, UPDATE_NOTICE, UsageError, assertCurrentFormat, checkState,
-  decodeUtf8File, defaultDeps, ensureFormat, ensureMessagesDir, removeMessageFile, resolveStateDir,
+  decodeUtf8File, defaultDeps, ensureFormat, ensureMessagesDir, mayWrite, removeMessageFile, resolveStateDir,
   syncCodeVersion, updateJson, withState,
 } from './state.mjs';
 import {
@@ -15,7 +15,7 @@ import {
 import { findActiveMainProject, liveHandoff, parseIncoming, readSession, runDetach, runReceive } from './receive.mjs';
 import { ModelError, flushModelCache, prepareModelSet, resolveModel, runModelSet } from './models.mjs';
 import {
-  UNINSTALL_ARGS, archiveSelfCommand, isProjectLocked, projectCloseCommand, readConfig,
+  uninstallArgs, archiveSelfCommand, projectCloseCommand, readConfig,
   requireMain, startCommand, uninstallCommand, verifyComputer,
 } from './project.mjs';
 import { answerCommand, handleQuestion, questionCommand } from './questions.mjs';
@@ -29,7 +29,7 @@ import {
   scanSlotEvents, teamAddCommand, teamManageCommand,
 } from './team.mjs';
 import { TICK_BUDGET_MS, listDryDueItems, runPreCommandMaintenance, runTick } from './maintenance.mjs';
-import { defaultUpdateCheck, maybeUpdateNotice, runUpdateCheck } from './update-check.mjs';
+import { defaultUpdateCheck, maybeUpdateNotice, runUpdateCheck, installedPluginId } from './update-check.mjs';
 
 export { TICK_BUDGET_MS, UsageError };
 
@@ -464,14 +464,20 @@ export async function runCli(argv, deps = {}) {
       ctx.model = model;
       ctx.modelSet = await prepareModelSet(ctx);
       const mp = UUID_RE.test(ownId) ? await findActiveMainProject(dir, ownId, d) : null;
-      if (mp && !isProjectLocked(mp) && (mp.slots ?? []).some((s) => s.state === 'ACTIVE' && s.sessionId?.toLowerCase() === opts.sessionId.toLowerCase())) {
+      if (mayWrite(mp) && (mp.slots ?? []).some((s) => s.state === 'ACTIVE' && s.sessionId?.toLowerCase() === opts.sessionId.toLowerCase())) {
         ctx.modelSet.mainPid = mp.projectId;
       }
     } else if (cmd === 'uninstall') {
+      ctx.pluginId = await installedPluginId(dir, d);
       const uPlan = await uninstallCommand(ctx, { dry: opts.dry });
       if (uPlan.blockers.blocked) rejectUninstall(uPlan.blockers);
       if (!uPlan.program) {
         d.err(errLine('uninstall: droid program not found in PATH')); return EXIT.FAIL;
+      }
+      if (!ctx.pluginId) {
+        d.err(errLine('uninstall: cannot tell which marketplace this router was installed from; '
+          + 'run droid plugin list, then droid plugin uninstall <plugin id> --scope user'));
+        return EXIT.FAIL;
       }
       commitCommand = uPlan.commit;
     } else if ((cmd === 'status' && opts.target) || cmd === 'replies') {
@@ -497,7 +503,7 @@ export async function runCli(argv, deps = {}) {
     }
     if (opts.dry) {
       const list = await listDryDueItems(ctx, { cmd });
-      const dryRun = cmd === 'uninstall' ? `droid ${UNINSTALL_ARGS.join(' ')}` : cmd;
+      const dryRun = cmd === 'uninstall' ? `droid ${uninstallArgs(ctx.pluginId).join(' ')}` : cmd;
       if (opts.json) {
         const payload = { dry: true, due: list, wouldRun: dryRun };
         if (cmd === 'send') {

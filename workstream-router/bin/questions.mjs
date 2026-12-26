@@ -1,5 +1,5 @@
 import { redact } from './rest.mjs';
-import { FORMAT_VERSION, UsageError, eqId, isProjectLocked, withState } from './state.mjs';
+import { FORMAT_VERSION, UsageError, assertMayWrite, assertNotLocked, eqId, isProjectOpen, withState } from './state.mjs';
 import { UUID_RE, buildMessage, buildReply, parseHeader, runAttempt } from './delivery.mjs';
 import { confirmLocally, readSession, sendReply } from './receive.mjs';
 import {
@@ -19,7 +19,7 @@ const mainForwardQuestionText = (name, eventId, qId8, slot8, childName, text) =>
 ].join('\n');
 
 function matchQuestionSeat(p, msg) {
-  if (!p || p.status === 'CLOSED' || !eqId(p.projectId, msg.projectId)) return null;
+  if (!isProjectOpen(p) || !eqId(p.projectId, msg.projectId)) return null;
   const s = findSlot(p, msg.roleId);
   return s && s.state === 'ACTIVE'
     && (eqId(s.sessionId, msg.from) || (s.predecessors ?? []).some((v) => eqId(v, msg.from))) ? s : null;
@@ -89,7 +89,7 @@ async function prepareQuestion(ctx, ownId) {
   assertNoHandoff(sess, ctx.deps.now());
   if (!sess?.membership) fail('NO_MAIN', 'This session has no main');
   const p = await readProject(ctx.dir, sess.membership.projectId, ctx.deps);
-  if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
+  assertNotLocked(p);
   return sess.membership;
 }
 
@@ -107,7 +107,7 @@ async function runQuestion(ctx, key) {
     const m = sess?.membership;
     if (!m) fail('NO_MAIN', 'This session has no main');
     const p = await readProject(sdir, m.projectId, d);
-    if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
+    assertNotLocked(p);
     const eventId = d.randomUUID(), label = m.projectName ?? m.projectId;
     const { header, body } = buildMessage({
       typ: 'QUESTION', eventId, projectId: m.projectId, from: ownId,
@@ -142,7 +142,7 @@ const checkAnswerSeat = (s) => {
 async function prepareAnswer(ctx, ownId) {
   const { dir, opts, rest, deps: d } = ctx;
   const proj = await requireMain(dir, ownId, d);
-  if (isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
+  assertNotLocked(proj);
   const question = findQuestion(proj, opts.questionId);
   if (question.answer) fail('ANSWERED', 'Question is already answered');
   checkAnswerSeat(findSlot(proj, question.roleId));
@@ -155,8 +155,7 @@ const RELEASE_ANSWER_ENDS = new Set(['FAILED(AUTH)', 'FAILED(NO_ACCESS)']);
 function runAnswer(ctx, key) {
   const { rest, opts, deps: d, answer: { proj, question } } = ctx;
   return lockMain(ctx, proj.projectId, async (sdir, p) => {
-    if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
-    if (p.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+    assertMayWrite(p);
     const q = (p.questions ?? []).find((x) => eqId(x.questionId, question.questionId));
     if (!q) fail('INVALID_STATE', 'Question no longer exists');
     if (q.answer) fail('ANSWERED', 'Question is already answered');

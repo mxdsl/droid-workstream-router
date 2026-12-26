@@ -1,0 +1,24 @@
+# Changelog
+
+One section per release, newest first. Note user-facing changes under "Unreleased"; a release renames that
+section to `## v<version>`.
+
+## Unreleased
+
+## v2.11.0
+
+Changes since v2.10.4:
+
+- Added: an optional auto-updater for Windows and macOS. It applies releases of this repository on its own; see
+  [Update notices](README.md#update-notices).
+- Changed: the README installs from the `release` branch, so that only released versions reach users. `main` is the
+  development branch.
+- Fixed: `wsr uninstall` removes the plugin id that is really installed, also for an install from `#release`. If it
+  cannot tell which marketplace that is, it changes nothing and names the manual command.
+- Fixed: `wsr team release` now also stops with `OPEN_COPIES` when a copy of a message was never sent, cannot be
+  verified or was refused, so that it is not lost silently.
+- Internal: one place now decides what a closed project allows. No change in behavior.
+
+## v2.10.4
+
+Earlier versions are recorded as git tags.

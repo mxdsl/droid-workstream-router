@@ -1,6 +1,7 @@
 import { RestError, UNSAFE_CHAR_RE, redact } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, UsageError, decodeUtf8File, eqId, isPlainObject, isProjectLocked, outboxEventPath,
+  FORMAT_VERSION, StateError, UsageError, assertMayWrite, assertNotLocked, decodeUtf8File, eqId,
+  isPlainObject, isProjectOpen, mayWrite, outboxEventPath,
   readJsonOrNull, readOutboxRecord, scanSessionRecords, sessionPath, updateJson, withState,
 } from './state.mjs';
 import {
@@ -228,8 +229,7 @@ export async function maintainDueHandoffs(ctx) {
 }
 
 function checkHandoffSeat(p, seat, what = 'handoff') {
-  if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
-  if (p.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+  assertMayWrite(p);
   if (!seat || seat.state !== 'ACTIVE') fail('INVALID_STATE', `Seat is ${seat ? stateOf(seat) : 'missing'}; ${what} requires ACTIVE`);
 }
 
@@ -242,11 +242,11 @@ function checkRequest(seat, passcode) {
 }
 
 async function findOccupancy(dir, p, seat, sid, d, key) {
-  if ((p.status !== 'CLOSED' && eqId(sid, p.main?.sessionId)) || eqId(sid, seat?.sessionId)
+  if ((isProjectOpen(p) && eqId(sid, p.main?.sessionId)) || eqId(sid, seat?.sessionId)
     || (seat?.predecessors ?? []).some((v) => eqId(v, sid))) {
     return redact(p.name ?? p.projectId, key);
   }
-  const hit = (await scanProjects(dir, d)).find((x) => (eqId(x.main?.sessionId, sid) && x.status !== 'CLOSED')
+  const hit = (await scanProjects(dir, d)).find((x) => (eqId(x.main?.sessionId, sid) && isProjectOpen(x))
     || (x.slots ?? []).some((s) => eqId(s.sessionId, sid) && OCCUPYING.has(s.state)));
   return hit ? redact(hit.name ?? hit.projectId, key) : null;
 }
@@ -310,7 +310,7 @@ async function sendHandoffOffer(sdir, p, seat, hEntry, rest, d, key, { now, setH
 async function prepareHandoffStart(ctx, ownId, { key }) {
   if (!ctx.opts.dry) await maintainDueHandoffs(ctx);
   const proj = expireHandoffsInProj(await requireMain(ctx.dir, ownId, ctx.deps), ctx.deps.now().getTime()).proj;
-  if (isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
+  assertNotLocked(proj);
   assertNoOpenMainHandoff(proj);
   const seat = findSeat(proj, ctx.opts.seat);
   await checkHandoffStart(ctx.dir, proj, seat, ctx.opts, ctx.deps, key);
@@ -355,7 +355,7 @@ const checkMainSwitchSeat = (seat) => {
 
 async function prepareHandoffMainSwitch(ctx, ownId) {
   const proj = await requireMain(ctx.dir, ownId, ctx.deps);
-  if (isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
+  assertNotLocked(proj);
   const seat = findSeat(proj, ctx.opts.seat);
   checkMainSwitchSeat(seat);
   ctx.rest.preflight();
@@ -365,8 +365,7 @@ async function prepareHandoffMainSwitch(ctx, ownId) {
 function runHandoffMainSwitch(ctx, key) {
   const { rest, deps: d, handoff: { proj, seat: preSeat } } = ctx;
   return lockMain(ctx, proj.projectId, async (sdir, p) => {
-    if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
-    if (p.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+    assertMayWrite(p);
     const seat = findSlot(p, preSeat.roleId);
     const mw = checkMainSwitchSeat(seat);
     const now = d.now(), newEvId = d.randomUUID(), sender = redact(p.name, key);
@@ -383,7 +382,7 @@ function runHandoffMainSwitch(ctx, key) {
 
 async function prepareHandoffAsk(ctx, ownId) {
   const proj = await requireMain(ctx.dir, ownId, ctx.deps);
-  if (isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
+  assertNotLocked(proj);
   assertNoOpenMainHandoff(proj);
   const seat = findSeat(proj, ctx.opts.seat);
   checkHandoffSeat(proj, seat, 'handoff ask');
@@ -447,8 +446,7 @@ function assertMainHandoffSize(handoffRecord, p, seq, key) {
 }
 
 function checkMainHandoffNew(p, opts, resolvedModel, handoffRecord, key) {
-  if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
-  if (p.status === 'CLOSED') fail('NO_PROJECT', 'Current session is not the main of an active project');
+  assertMayWrite(p, 'Current session is not the main of an active project');
   const model = resolvedModel ?? p.main?.models?.orchestrator ?? null;
   if (!model) fail('MODEL_MISSING', 'Main has no stored orchestrator model; pass --model <model>');
   const openH = openHandoffOf(p, p.main.roleId);
@@ -483,7 +481,7 @@ function checkMainHandoffNew(p, opts, resolvedModel, handoffRecord, key) {
 async function prepareHandoffNew(ctx, ownId) {
   const rawProj = await requireMain(ctx.dir, ownId, ctx.deps);
   const proj = expireHandoffsInProj(rawProj, ctx.deps.now().getTime()).proj;
-  if (isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
+  assertNotLocked(proj);
   const isMain = Boolean(ctx.opts.main);
   let seat, model;
   if (isMain) {
@@ -671,7 +669,7 @@ async function runHandoffNew(ctx, key) {
     if (cur.attempt !== h.attempt) fail('HANDOFF_CONTINUED', 'Another call is continuing this handoff');
     if (cur.state !== 'MODEL' && cur.state !== 'DISCARDED') fail('HANDOFF_CONTINUED', 'Handoff already moved on');
     const seat = findRole(p, h.roleId);
-    if (isProjectLocked(p) || p.status === 'CLOSED') {
+    if (!mayWrite(p)) {
       const nextP = cur.state === 'DISCARDED' ? p : setHandoff(p, cur, 'DISCARDED', 'CLOSING');
       if (nextP !== p) await writeProj(sdir, nextP, d);
       throw new StateError('CLOSING', REJECTED, 'Project is closing', [await g6Line(sdir, nextP, seat, cur.to, d, key)]);
@@ -694,7 +692,7 @@ async function runHandoffNew(ctx, key) {
   const checkStop = async () => {
     try {
       const p = await readProject(ctx.dir, pid, d);
-      if (!p || p.status === 'CLOSED' || isProjectLocked(p) || !eqId(p.main?.sessionId, proj.main.sessionId)) return true;
+      if (!mayWrite(p) || !eqId(p.main?.sessionId, proj.main.sessionId)) return true;
       const cur = (p.handoffs ?? []).find((x) => eqId(x.handoffId, h.handoffId));
       if (!cur || cur.state !== 'MODEL' || cur.attempt !== h.attempt) return true;
       const seat = findRole(p, h.roleId);
@@ -755,7 +753,7 @@ async function prepareHandoffAbort(ctx, ownId) {
 function runHandoffAbort(ctx, key) {
   const { deps: d, handoff: { proj, seat: preSeat, isMain = false } } = ctx;
   return lockMain(ctx, proj.projectId, async (sdir, p) => {
-    if (p.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+    if (!isProjectOpen(p)) fail('NO_PROJECT', 'Project is no longer active');
     const seat = isMain ? mainAsSeat(p) : findSlot(p, preSeat.roleId);
     const openH = seat ? openHandoffOf(p, seat.roleId) : null;
     if (!openH) fail('NO_HANDOFF', isMain ? 'No open handoff for main' : 'No open handoff for this seat');
@@ -826,7 +824,7 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
     if (h.kind === 'main') {
       const lockStartMs = d.now().getTime();
       const hasOpenSeatH = (proj.handoffs ?? []).some((x) => OPEN_HANDOFF_STATES.has(x.state) && x.kind !== 'main' && !eqId(x.roleId, proj.main.roleId));
-      const badReason = proj.status === 'CLOSED' || isProjectLocked(proj) ? 'CLOSING'
+      const badReason = !mayWrite(proj) ? 'CLOSING'
         : !eqId(proj.main?.sessionId, h.from) ? 'MAIN_CHANGED'
         : ((proj.slots ?? []).some((s) => REBUILD_STATES.has(s.state)) || hasOpenSeatH) ? 'SEAT_CHANGED' : null;
       if (badReason) {
@@ -876,7 +874,7 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
       return { kind: 'ack', switched: true, isMain: true, handoffId: h.handoffId, roleId: 'main', to: h.to, failed, takeId };
     }
     const seat = findSlot(proj, h.roleId);
-    const badReason = proj.status === 'CLOSED' || isProjectLocked(proj) ? 'CLOSING'
+    const badReason = !mayWrite(proj) ? 'CLOSING'
       : (!seat || seat.state !== 'ACTIVE' || !eqId(seat.sessionId, h.from)) ? 'SEAT_CHANGED' : null;
     if (badReason) {
       await writeProj(sdir, discardHandoffWithData(proj, h, badReason), d);
@@ -1064,7 +1062,7 @@ export async function takeSuccessorHandoffHints(ctx, ownId = '') {
 }
 
 function isArchiveCheckDue(p, h, hostComputerId, nowMs) {
-  if (!p || p.status === 'CLOSED' || !hostComputerId || p.stateHost !== hostComputerId) return false;
+  if (!isProjectOpen(p) || !hostComputerId || p.stateHost !== hostComputerId) return false;
   if (h.state !== 'SWITCHED' || isArchiveFinal(h)) return false;
   const isMain = h.kind === 'main';
   const ev = isMain ? null : predecessorReleaseEvOf(p, h);
@@ -1119,7 +1117,7 @@ export async function processArchiveChecks(ctx, candidates) {
     await withState(ctx.argv, d, async ({ dir: sdir }) => {
       const p = await readProject(sdir, pid, d);
       const h = (p?.handoffs ?? []).find((x) => eqId(x.handoffId, handoffId));
-      if (!p || p.status === 'CLOSED' || !h || h.state !== 'SWITCHED' || isArchiveFinal(h)) return;
+      if (!isProjectOpen(p) || !h || h.state !== 'SWITCHED' || isArchiveFinal(h)) return;
       const localNow = localBefore && presence === 'absent' ? await hasLocalArchiveEvidence(step.from, d) : false;
       const elapsed = d.now().getTime() - Date.parse(step.since);
       const status = localNow ? 'ARCHIVED'
@@ -1134,7 +1132,7 @@ export async function processArchiveChecks(ctx, candidates) {
 const activeRoleLines = (projects, pid, sid, key) => {
   const from8 = sid.slice(0, 8).toLowerCase(), mains = [], seats = [];
   for (const x of projects) {
-    if (x.status === 'CLOSED' || eqId(x.projectId, pid)) continue;
+    if (!isProjectOpen(x) || eqId(x.projectId, pid)) continue;
     const name = redact(x.name ?? x.projectId, key);
     if (eqId(x.main?.sessionId, sid)) mains.push(`do not archive ${from8}: it is the main of project ${name}`);
     else if ((x.slots ?? []).some((s) => eqId(s.sessionId, sid) && OCCUPYING.has(s.state))) {
@@ -1183,7 +1181,7 @@ const needsMwHint = (s) => s.state === 'ACTIVE' && Boolean(s.mainSwitch) && eqId
 export async function takeMainSwitchHints(ctx, ownId = '') {
   const d = ctx.deps, sid = ownId || (typeof d.env?.FACTORY_SESSION_ID === 'string' ? d.env.FACTORY_SESSION_ID.trim() : '');
   if (!UUID_RE.test(sid)) return [];
-  const hasPending = (p) => p.status !== 'CLOSED' && eqId(p.main?.sessionId, sid) && (p.slots ?? []).some(needsMwHint);
+  const hasPending = (p) => isProjectOpen(p) && eqId(p.main?.sessionId, sid) && (p.slots ?? []).some(needsMwHint);
   if (!(await scanProjects(ctx.dir, d)).some(hasPending)) return [];
   return withState(ctx.argv, d, async ({ dir: sdir }) => {
     const out = [];
@@ -1201,7 +1199,7 @@ export async function takeMainSwitchHints(ctx, ownId = '') {
   });
 }
 
-const hasReadyMainCompletion = (p, hostId) => Boolean(p && p.status !== 'CLOSED' && hostId && p.stateHost === hostId
+const hasReadyMainCompletion = (p, hostId) => Boolean(isProjectOpen(p) && hostId && p.stateHost === hostId
   && (p.handoffs ?? []).some((h) => h.kind === 'main' && h.state === 'SWITCHED' && !h.completedAt && mainSwitchBlockers(p, h.from).length === 0));
 
 export async function hasPendingMainCompletions(ctx) {

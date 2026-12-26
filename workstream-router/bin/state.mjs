@@ -67,13 +67,29 @@ export function readCodeVersion(filePath = PLUGIN_MANIFEST_PATH) {
 export const CODE_VERSION = readCodeVersion();
 
 export const pathMod = (platform) => (platform === 'win32' ? path.win32 : path.posix);
+const SENT_WHILE_LOCKED = new Set(['RELEASE', 'PREDECESSOR_RELEASE', 'MAIN_SWITCH', 'MSG']);
+const HELD_WHILE_LOCKED = new Set(['WORK', 'ANSWER']);
+const fail = (code, exitCode, msg) => { throw new StateError(code, exitCode, msg); };
+
+export const isProjectOpen = (p) => Boolean(p && p.status !== 'CLOSED');
 export const isProjectLocked = (p) => Boolean(p && (p.closing || p.closedReason === 'MAIN_ARCHIVED'));
-export const isProjectClosedOrLocked = (p) => Boolean(p && (p.status === 'CLOSED' || isProjectLocked(p)));
+export const isProjectClosing = (p) => isProjectOpen(p) && Boolean(p.closing);
+// Without an event: may new work start in this project? With an event: may it be sent?
+export const mayWrite = (p, ev = null) => isProjectOpen(p) && (!isProjectLocked(p) || SENT_WHILE_LOCKED.has(ev?.typ));
+// Also true for a closed project: an expired deadline still ends once.
+export const mayEndDeadline = (p, ev) => Boolean(p) && !(isProjectLocked(p) && HELD_WHILE_LOCKED.has(ev?.typ));
+export function assertNotLocked(p) {
+  if (isProjectLocked(p)) fail('CLOSING', 7, 'Project is closing');
+}
+export function assertMayWrite(p, closedText = 'Project is no longer active') {
+  assertNotLocked(p);
+  if (!isProjectOpen(p)) fail('NO_PROJECT', 7, closedText);
+}
+
 export const configPath = (dir, deps) => pathMod(deps.platform).join(dir, 'config.json');
 export const projectPath = (dir, id, deps) => pathMod(deps.platform).join(dir, 'projects', `${id}.json`);
 export const sessionPath = (dir, id, deps) => pathMod(deps.platform).join(dir, 'sessions', `${id}.json`);
 export const outboxEventPath = (dir, id, deps) => pathMod(deps.platform).join(dir, 'outbox', `${id}.json`);
-const fail = (code, exitCode, msg) => { throw new StateError(code, exitCode, msg); };
 
 async function writeSyncClose(fs, filePath, data) {
   const fh = await fs.open(filePath, 'wx');

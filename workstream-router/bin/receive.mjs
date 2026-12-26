@@ -1,6 +1,6 @@
 import { UNSAFE_CHAR_RE } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, isPlainObject, outboxEventPath, readJsonOrNull, readOutboxRecord, readProjectRecord,
+  FORMAT_VERSION, StateError, isPlainObject, isProjectOpen, outboxEventPath, readJsonOrNull, readOutboxRecord, readProjectRecord,
   readSessionRecord, scanProjectRecords, sessionPath, updateJson, withState, writeJsonAtomic,
 } from './state.mjs';
 import { UUID_RE, applyReply, buildMessage, buildReply, exitOf, normalizeText, parseHeader, runAttempt, scanOutbox } from './delivery.mjs';
@@ -94,7 +94,7 @@ export const readSession = (dir, ownId, d) => readSessionRecord(dir, ownId, d);
 
 export async function findActiveMainProject(dir, ownId, d) {
   const projects = await scanProjectRecords(dir, d);
-  return projects.find((data) => eqId(data.main?.sessionId, ownId) && data.status !== 'CLOSED') ?? null;
+  return projects.find((data) => eqId(data.main?.sessionId, ownId) && isProjectOpen(data)) ?? null;
 }
 
 const parseIsoUtc = (s) => {
@@ -202,7 +202,7 @@ function evaluateMessage(msg, session, activeProject, now, ownId, targetProj = n
     }
     const isMainOffer = Boolean(targetProj && eqId(targetProj.main?.roleId, msg.roleId));
     if (isMainOffer) {
-      const validMainOffer = targetProj.status !== 'CLOSED'
+      const validMainOffer = isProjectOpen(targetProj)
         && eqId(targetProj.main?.sessionId, msg.from)
         && (targetProj.handoffs ?? []).some(
           (h) => h.kind === 'main' && eqId(h.handoffId, info.handoffId) && eqId(h.to, ownId) && h.state === 'OFFER',

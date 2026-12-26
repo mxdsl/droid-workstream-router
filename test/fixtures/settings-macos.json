@@ -1,0 +1,175 @@
+{
+  "exampleOtherSetting": true,
+  "customModels": [
+    {
+      "apiKey": "placeholder-not-a-key",
+      "baseUrl": "https://models.example.invalid/v1",
+      "model": "example-model-0",
+      "provider": "example-provider"
+    },
+    {
+      "apiKey": "placeholder-not-a-key",
+      "baseUrl": "https://models.example.invalid/v1",
+      "model": "example-model-1",
+      "provider": "example-provider"
+    },
+    {
+      "apiKey": "placeholder-not-a-key",
+      "baseUrl": "https://models.example.invalid/v1",
+      "model": "example-model-2",
+      "provider": "example-provider"
+    },
+    {
+      "apiKey": "placeholder-not-a-key",
+      "baseUrl": "https://models.example.invalid/v1",
+      "model": "example-model-3",
+      "provider": "example-provider"
+    },
+    {
+      "apiKey": "placeholder-not-a-key",
+      "baseUrl": "https://models.example.invalid/v1",
+      "defaultReasoningEffort": "high",
+      "displayName": "Example Bravo: Model A 5.2",
+      "enableThinking": false,
+      "id": "custom:example-bravo:model-a-5-2",
+      "index": 4,
+      "maxContextLimit": 1000,
+      "maxOutputTokens": 1000,
+      "model": "example-model-4",
+      "noImageSupport": false,
+      "provider": "example-provider",
+      "reasoningEffort": "high",
+      "supportedReasoningEfforts": [
+        "high"
+      ]
+    },
+    {
+      "apiKey": "placeholder-not-a-key",
+      "baseUrl": "https://models.example.invalid/v1",
+      "defaultReasoningEffort": "high",
+      "displayName": "Example Bravo: Model B 5.5",
+      "enableThinking": false,
+      "id": "custom:example-bravo:model-b-5-5",
+      "index": 5,
+      "maxOutputTokens": 1000,
+      "model": "example-model-5",
+      "noImageSupport": false,
+      "provider": "example-provider",
+      "reasoningEffort": "high",
+      "supportedReasoningEfforts": [
+        "high"
+      ]
+    },
+    {
+      "apiKey": "placeholder-not-a-key",
+      "baseUrl": "https://models.example.invalid/v1",
+      "defaultReasoningEffort": "high",
+      "displayName": "Example Bravo: Model C 5.5",
+      "enableThinking": false,
+      "id": "custom:example-bravo:model-c-5-5",
+      "index": 6,
+      "maxOutputTokens": 1000,
+      "model": "example-model-6",
+      "noImageSupport": false,
+      "provider": "example-provider",
+      "reasoningEffort": "high",
+      "supportedReasoningEfforts": [
+        "high"
+      ]
+    },
+    {
+      "apiKey": "placeholder-not-a-key",
+      "baseUrl": "https://models.example.invalid/v1",
+      "defaultReasoningEffort": "high",
+      "displayName": "Example Bravo: Model D 5.5",
+      "enableThinking": false,
+      "id": "custom:example-bravo:model-d-5-5",
+      "index": 7,
+      "maxContextLimit": 1000,
+      "maxOutputTokens": 1000,
+      "model": "example-model-7",
+      "noImageSupport": false,
+      "provider": "example-provider",
+      "reasoningEffort": "high",
+      "supportedReasoningEfforts": [
+        "high"
+      ]
+    },
+    {
+      "model": "example-model-8",
+      "id": "custom:example-a:model-a-5-2",
+      "index": 8,
+      "baseUrl": "https://models.example.invalid/v1",
+      "apiKey": "placeholder-not-a-key",
+      "displayName": "Example A: Maker Model A 5.2",
+      "enableThinking": false,
+      "maxOutputTokens": 1000,
+      "reasoningEffort": "high",
+      "noImageSupport": false,
+      "provider": "example-provider"
+    },
+    {
+      "model": "example-model-9",
+      "id": "custom:example-a:model-b-5-5",
+      "index": 9,
+      "baseUrl": "https://models.example.invalid/v1",
+      "apiKey": "placeholder-not-a-key",
+      "displayName": "Example A: Maker Model B 5.5",
+      "enableThinking": false,
+      "maxOutputTokens": 1000,
+      "reasoningEffort": "high",
+      "noImageSupport": false,
+      "provider": "example-provider"
+    },
+    {
+      "model": "example-model-10",
+      "id": "custom:example-a:model-c-5-5",
+      "index": 10,
+      "baseUrl": "https://models.example.invalid/v1",
+      "apiKey": "placeholder-not-a-key",
+      "displayName": "Example A: Maker Model C 5.5",
+      "enableThinking": false,
+      "maxOutputTokens": 1000,
+      "reasoningEffort": "high",
+      "noImageSupport": false,
+      "provider": "example-provider"
+    },
+    {
+      "model": "example-model-11",
+      "id": "custom:example-a:model-d-5-5",
+      "index": 11,
+      "baseUrl": "https://models.example.invalid/v1",
+      "apiKey": "placeholder-not-a-key",
+      "displayName": "Example A: Maker Model D 5.5",
+      "enableThinking": false,
+      "maxOutputTokens": 1000,
+      "reasoningEffort": "high",
+      "noImageSupport": false,
+      "provider": "example-provider"
+    },
+    {
+      "model": "example-model-12",
+      "id": "custom:example-c:model-k-5-3-flash",
+      "index": 12,
+      "baseUrl": "https://models.example.invalid/v1",
+      "apiKey": "placeholder-not-a-key",
+      "provider": "example-provider",
+      "displayName": "Example C X1: Model K-5.3-Flash (VAR3)",
+      "maxContextLimit": 1000,
+      "maxOutputTokens": 1000,
+      "noImageSupport": false
+    },
+    {
+      "model": "example-model-13",
+      "id": "custom:example-c:model-l4-35b-a3b",
+      "index": 13,
+      "baseUrl": "https://models.example.invalid/v1",
+      "apiKey": "placeholder-not-a-key",
+      "provider": "example-provider",
+      "displayName": "Example C: Model L4-35B-A3B",
+      "maxContextLimit": 1000,
+      "maxOutputTokens": 1000,
+      "noImageSupport": false
+    }
+  ]
+}
