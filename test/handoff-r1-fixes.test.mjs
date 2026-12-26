@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import * as fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -456,4 +457,238 @@ test('A2 & A3 regression: recovery hints use platform-aware literal single quote
       assert.equal(outText.includes(`"${plainRel}"`), false, 'plain relative path must stay unquoted');
     });
   }
+});
+
+// ============================================================================
+// PowerShell single-quote doubling (ASCII ' and U+2018..U+201B) + seat quoting
+// ============================================================================
+
+const IS_WIN = process.platform === 'win32';
+const PS_ARGS = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command'];
+const PS_SINGLE_QUOTES = [
+  { label: 'ASCII apostrophe U+0027', ch: "'" },
+  { label: 'left single quotation mark U+2018', ch: '\u2018' },
+  { label: 'right single quotation mark U+2019', ch: '\u2019' },
+  { label: 'single low-9 quotation mark U+201A', ch: '\u201a' },
+  { label: 'single high-reversed-9 quotation mark U+201B', ch: '\u201b' },
+];
+
+function mapWinFs(baseFs, homeDir, fileMap) {
+  const winHome = homeDir.replaceAll('/', '\\');
+  const mapArg = (x) => {
+    if (typeof x !== 'string') return x;
+    if (fileMap.has(x)) return fileMap.get(x);
+    if (!IS_WIN && x.startsWith(winHome)) return x.replaceAll('\\', '/');
+    return x;
+  };
+  return Object.fromEntries(Object.entries(baseFs).map(([k, fn]) => [k, (...args) => fn(...args.map(mapArg))]));
+}
+
+function makeValidMainRecord() {
+  return {
+    ...makeValidRecord(),
+    project_rules: 'Follow existing conventions',
+    user_questions: 'None',
+    approvals: 'None',
+  };
+}
+
+test('win32 recovery commands double all five PowerShell single-quote characters in --file and seat args', { timeout: CASE_MS }, async () => {
+  await withTempWorkspace(async (ws) => {
+    const clock = { t: T0 };
+    const ctx = await setupActiveProject(ws, { clock });
+    const { routes: baseRoutes, seat, mainId } = ctx;
+
+    const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
+    assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING);
+    const kw = parseKennwort(eAsk.out);
+    const rAsk = await deliverText(ws.childHome, ws.workDir, ctx.childId, eAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 305 });
+    await deliverText(ws.mainHome, ws.workDir, mainId, rAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 310 });
+
+    const backingFile = path.join(ws.workDir, 'record.json');
+    await fsp.writeFile(backingFile, JSON.stringify(makeValidRecord()), 'utf8');
+    const mainBackingFile = path.join(ws.workDir, 'main-record.json');
+    await fsp.writeFile(mainBackingFile, JSON.stringify(makeValidMainRecord()), 'utf8');
+
+    let seq = 320;
+    for (const { label, ch } of PS_SINGLE_QUOTES) {
+      const winPath = `C:\\Users\\Alice\\note ${ch}part.json`;
+      const doubled = `'C:\\Users\\Alice\\note ${ch}${ch}part.json'`;
+
+      for (const [mode, status, exitCode] of [
+        ['unclear', 500, EXIT.PENDING],
+        ['refused', 400, EXIT.FAIL],
+      ]) {
+        clock.t += 11 * MIN;
+        const eRun = makeEnv(ws.mainHome, {
+          routes: { ...baseRoutes, 'POST /api/v0/sessions/workstreams': { status, json: { error: mode } } },
+          env: { FACTORY_SESSION_ID: mainId }, platform: 'win32', clock, uuidStart: (seq += 10),
+        });
+        eRun.deps.fs = mapWinFs(eRun.deps.fs, ws.mainHome, new Map([[winPath, backingFile]]));
+        assert.equal(
+          await runCli(['handoff', 'new', seat.name, '--file', winPath, '--passcode', kw, '--replace'], eRun.deps),
+          exitCode,
+          `${label} (${mode}): ${JSON.stringify(eRun.err)}`,
+        );
+
+        const outText = eRun.out.join('\n');
+        const expectedCmd = mode === 'unclear'
+          ? `wsr handoff new ${seat.name} --file ${doubled} --passcode ${kw} --replace`
+          : `wsr handoff start ${seat.name} --to <id> --file ${doubled} --passcode ${kw}`;
+        assert.equal(outText.includes(expectedCmd), true, `${label} (${mode}) win32 hint mismatch:\n${outText}`);
+      }
+
+      // Main handoff unclear recovery command also doubles each quote character on win32
+      clock.t += 11 * MIN;
+      const eMain = makeEnv(ws.mainHome, {
+        routes: { ...baseRoutes, 'POST /api/v0/sessions/workstreams': { status: 500, json: { error: 'unclear' } } },
+        env: { FACTORY_SESSION_ID: mainId }, platform: 'win32', clock, uuidStart: (seq += 10),
+      });
+      eMain.deps.fs = mapWinFs(eMain.deps.fs, ws.mainHome, new Map([[winPath, mainBackingFile]]));
+      assert.equal(
+        await runCli(['handoff', 'new', '--main', '--model', 'model-orch', '--file', winPath, '--replace'], eMain.deps),
+        EXIT.PENDING,
+        `${label} (main unclear): ${JSON.stringify(eMain.err)}`,
+      );
+      assert.equal(
+        eMain.out.join('\n').includes(`wsr handoff new --main --file ${doubled} --replace`),
+        true,
+        `${label} (main unclear) win32 hint mismatch:\n${eMain.out.join('\n')}`,
+      );
+      const eMainAbort = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: (seq += 10) });
+      assert.equal(await runCli(['handoff', 'abort', '--main'], eMainAbort.deps), EXIT.OK);
+    }
+  });
+
+  // Seat name with spaces and PowerShell single quotes must be quoted in recovery commands on win32
+  await withTempWorkspace(async (ws) => {
+    const clock = { t: T0 };
+    const seatTitle = "O'Neil\u2019s Worker";
+    const ctx = await setupActiveProject(ws, { seatName: seatTitle, clock });
+    const { routes: baseRoutes, mainId } = ctx;
+
+    const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
+    assert.equal(await runCli(['handoff', 'ask', seatTitle], eAsk.deps), EXIT.PENDING);
+    const kw = parseKennwort(eAsk.out);
+    const rAsk = await deliverText(ws.childHome, ws.workDir, ctx.childId, eAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 305 });
+    await deliverText(ws.mainHome, ws.workDir, mainId, rAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 310 });
+
+    const backingFile = path.join(ws.workDir, 'seat-record.json');
+    await fsp.writeFile(backingFile, JSON.stringify(makeValidRecord()), 'utf8');
+
+    let seq = 320;
+    for (const [mode, status, exitCode] of [['unclear', 500, EXIT.PENDING], ['refused', 400, EXIT.FAIL]]) {
+      clock.t += 11 * MIN;
+      const eWin = makeEnv(ws.mainHome, {
+        routes: { ...baseRoutes, 'POST /api/v0/sessions/workstreams': { status, json: { error: mode } } },
+        env: { FACTORY_SESSION_ID: mainId }, platform: 'win32', clock, uuidStart: (seq += 10),
+      });
+      eWin.deps.fs = mapWinFs(eWin.deps.fs, ws.mainHome, new Map([['plain.json', backingFile]]));
+      assert.equal(
+        await runCli(['handoff', 'new', seatTitle, '--file', 'plain.json', '--passcode', kw, '--replace'], eWin.deps),
+        exitCode,
+        `seat quoting win32 (${mode}): ${JSON.stringify(eWin.err)}`,
+      );
+
+      const quotedSeatWin = "'O''Neil\u2019\u2019s Worker'";
+      const expectedCmd = mode === 'unclear'
+        ? `wsr handoff new ${quotedSeatWin} --file plain.json --passcode ${kw} --replace`
+        : `wsr handoff start ${quotedSeatWin} --to <id> --file plain.json --passcode ${kw}`;
+      assert.equal(eWin.out.join('\n').includes(expectedCmd), true, `seat quoting win32 (${mode}):\n${eWin.out.join('\n')}`);
+    }
+  });
+});
+
+test('POSIX recovery commands quote seat args and leave U+2018..U+201B undoubled', { timeout: CASE_MS, skip: IS_WIN && 'POSIX shell' }, async () => {
+  await withTempWorkspace(async (ws) => {
+    const clock = { t: T0 };
+    const seatTitle = "O'Neil\u2019s Worker";
+    const ctx = await setupActiveProject(ws, { seatName: seatTitle, clock });
+    const { routes: baseRoutes, mainId } = ctx;
+
+    const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
+    assert.equal(await runCli(['handoff', 'ask', seatTitle], eAsk.deps), EXIT.PENDING);
+    const kw = parseKennwort(eAsk.out);
+    const rAsk = await deliverText(ws.childHome, ws.workDir, ctx.childId, eAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 305 });
+    await deliverText(ws.mainHome, ws.workDir, mainId, rAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 310 });
+
+    const posixPath = path.join(ws.workDir, 'note \u2019part.json');
+    await fsp.writeFile(posixPath, JSON.stringify(makeValidRecord()), 'utf8');
+
+    const eRef = makeEnv(ws.mainHome, {
+      routes: { ...baseRoutes, 'POST /api/v0/sessions/workstreams': { status: 400, json: { error: 'refused' } } },
+      env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 320,
+    });
+    assert.equal(
+      await runCli(['handoff', 'new', seatTitle, '--file', posixPath, '--passcode', kw], eRef.deps),
+      EXIT.FAIL,
+      JSON.stringify(eRef.err),
+    );
+    const quotedPosixPath = `'${posixPath.replace(/'/g, "'\\''")}'`;
+    assert.equal(
+      eRef.out.join('\n').includes(`wsr handoff start 'O'\\''Neil\u2019s Worker' --to <id> --file ${quotedPosixPath} --passcode ${kw}`),
+      true,
+      `POSIX hint must keep U+2019 undoubled and quote seat:\n${eRef.out.join('\n')}`,
+    );
+  });
+});
+
+// Runs a tiny Node helper behind powershell.exe and reads back the exact argv PowerShell passed.
+async function runArgInPowerShell(workDir, quotedArg) {
+  const dumpScript = path.join(workDir, 'dump-argv.mjs');
+  const argsFile = path.join(workDir, 'argv.json');
+  await fsp.writeFile(
+    dumpScript,
+    `import * as fsp from 'node:fs/promises';\nawait fsp.writeFile(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)), 'utf8');\n`,
+    'utf8',
+  );
+  const escPs = (s) => `'${s.replace(/['\u2018-\u201b]/g, '$&$&')}'`;
+  const script = `& ${escPs(process.execPath)} ${escPs(dumpScript)} ${quotedArg}\nexit $LASTEXITCODE\n`;
+  const child = spawn('powershell.exe', [...PS_ARGS, script], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let err = '';
+  child.stdout.resume();
+  child.stderr.on('data', (c) => { err += c; });
+  child.stdin.end();
+  const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
+  let argv = null;
+  try { argv = JSON.parse(await fsp.readFile(argsFile, 'utf8')); } catch {}
+  return { code, err, argv };
+}
+
+test('powershell.exe receives the quoted --file path back unchanged as one argument for all five quote characters', { timeout: CASE_MS, skip: !IS_WIN && 'Windows shell' }, async () => {
+  await withTempWorkspace(async (ws) => {
+    const clock = { t: T0 };
+    const ctx = await setupActiveProject(ws, { clock });
+    const { routes: baseRoutes, seat, mainId } = ctx;
+
+    const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
+    assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING);
+    const kw = parseKennwort(eAsk.out);
+    const rAsk = await deliverText(ws.childHome, ws.workDir, ctx.childId, eAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 305 });
+    await deliverText(ws.mainHome, ws.workDir, mainId, rAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 310 });
+
+    const fileNames = [
+      ...PS_SINGLE_QUOTES.map(({ ch }, idx) => `case-${idx} ${ch}part.json`),
+      `all-quotes 'a' \u2018b\u2019 \u201ac\u201b.json`,
+    ];
+
+    let seq = 320;
+    for (const name of fileNames) {
+      clock.t += 11 * MIN;
+      const recFile = path.join(ws.workDir, name);
+      await fsp.writeFile(recFile, JSON.stringify(makeValidRecord()), 'utf8');
+
+      const eRun = makeEnv(ws.mainHome, {
+        routes: { ...baseRoutes, 'POST /api/v0/sessions/workstreams': { status: 500, json: { error: 'unclear' } } },
+        env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: (seq += 10),
+      });
+      assert.equal(await runCli(['handoff', 'new', seat.name, '--file', recFile, '--passcode', kw, '--replace'], eRun.deps), EXIT.PENDING);
+
+      const m = eRun.out.join('\n').match(new RegExp(`wsr handoff new ${seat.name} --file (.+) --passcode ${kw} --replace`));
+      assert.ok(m, `expected recovery command in stdout:\n${eRun.out.join('\n')}`);
+      const r = await runArgInPowerShell(ws.workDir, m[1]);
+      assert.equal(r.code, 0, `${name}: powershell.exe stderr=${r.err}`);
+      assert.deepEqual(r.argv, [recFile], `${name}: expected exact original path as one argument`);
+    }
+  });
 });
