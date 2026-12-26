@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { FORMAT_VERSION, STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { buildMessage, buildReply, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import { OS_LOCK } from './helpers/platform.mjs';
 import { reuseSetup } from './helpers/reuse-setup.mjs';
 import { readJson, writeJson } from '../test-helpers/json-files.mjs';
@@ -169,7 +169,7 @@ async function driveToPhase(ws, {
 
   const recFile = path.join(ws.workDir, `rec-${++msgSeq}.json`);
   await fsp.writeFile(recFile, JSON.stringify(makeValidRecord(), null, 2), 'utf8');
-  const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+  const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
   const eH = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
   assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eH.deps);
   assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eH.deps), eH.err, 'handoff start');
@@ -204,7 +204,7 @@ async function driveToPhase(ws, {
 // S7: Main switches exactly once (U1)
 // ===========================================================================
 
-test('handoff S7a: HANDOFF_OK switches slot once (sessionId, hostComputerId, vorgaenger, SWITCHED, ACK ref); duplicate eventId replays same bytes and new eventId gets ACK with new ref, both byte-identical with no extra copy (R2 K1, M-switch-twice)', { timeout: CASE_MS }, async () => {
+test('handoff S7a: HANDOFF_OK switches slot once (sessionId, hostComputerId, predecessors, SWITCHED, ACK ref); duplicate eventId replays same bytes and new eventId gets ACK with new ref, both byte-identical with no extra copy (R2 K1, M-switch-twice)', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     // confirmWork: false so 1 open WORK exists -> U2 creates 1 copy during the switch
     const ctx = await driveToPhase(ws, { phase: 'CONFIRMED', confirmWork: false });
@@ -262,8 +262,8 @@ test('handoff S7a: HANDOFF_OK switches slot once (sessionId, hostComputerId, vor
   });
 });
 
-test('handoff S7b: HANDOFF_OK with foreign f, wrong nr, or unknown handoffId gets NACK UNASSIGNED byte-identical; in OFFER gets NACK HANDOFF_DISCARDED without switch', { timeout: CASE_MS }, async () => {
-  // 1) Wrong f, wrong nr, unknown handoffId while in RECORD -> NACK UNASSIGNED, project byte-identical
+test('handoff S7b: HANDOFF_OK with foreign f, wrong seq, or unknown handoffId gets NACK UNASSIGNED byte-identical; in OFFER gets NACK HANDOFF_DISCARDED without switch', { timeout: CASE_MS }, async () => {
+  // 1) Wrong f, wrong seq, unknown handoffId while in RECORD -> NACK UNASSIGNED, project byte-identical
   await withTempWorkspace(async (ws) => {
     const strangerId = uid(77);
     const ctx = await driveToPhase(ws, {
@@ -278,7 +278,7 @@ test('handoff S7b: HANDOFF_OK with foreign f, wrong nr, or unknown handoffId get
         typ: 'HANDOFF_OK', eventId: uid(601), projectId: proj.projectId, from: strangerId,
         target: mainId, roleId: seat.roleId, name: proj.name, text: `handoff=${handoffId} seq=1`,
       }).body, strangerId],
-      ['wrong nr', buildMessage({
+      ['wrong seq', buildMessage({
         typ: 'HANDOFF_OK', eventId: uid(602), projectId: proj.projectId, from: succId,
         target: mainId, roleId: seat.roleId, name: proj.name, text: `handoff=${handoffId} seq=2`,
       }).body, succId],
@@ -596,7 +596,7 @@ test('handoff S7d: concurrent overlap under OS lock — two HANDOFF_OK and team 
       // Never switched after release took effect
       const pFinal = await readJson(projFile);
       assert.equal(pFinal.slots[0].sessionId, childId, 'Order 2: slot.sessionId must stay childId');
-      assert.equal((pFinal.slots[0].predecessors ?? []).length, 0, 'Order 2: vorgaenger must remain empty');
+      assert.equal((pFinal.slots[0].predecessors ?? []).length, 0, 'Order 2: predecessors must remain empty');
       assert.equal(pFinal.slots[0].state, 'RELEASING');
       assert.equal(pFinal.handoffs[0].state, 'DISCARDED');
       assert.equal(pFinal.handoffs[0].reason, 'SEAT_CHANGED');
@@ -615,7 +615,7 @@ async function runFullHandoff(ws, {
 }) {
   const recFile = path.join(ws.workDir, `rec-${++msgSeq}.json`);
   await fsp.writeFile(recFile, JSON.stringify(makeValidRecord(), null, 2), 'utf8');
-  const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: (await readJson(projFile)).slots[0].roleId });
+  const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: (await readJson(projFile)).slots[0].roleId });
   const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: uuidBase });
   assertCmdAccepted(await runCli(['handoff', 'start', seatName, '--to', toId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err, 'handoff start 2');
   const offerBody = eStart.posts().find((p) => p.path === msgsPath(toId)).body.text;
@@ -741,7 +741,7 @@ test('handoff S9a: switch copies open WORK/ANSWER at start (incl. ANSWER turned 
     // Start handoff at T0 and drive to RECORD
     const recFile = path.join(ws.workDir, 'rec-s9a.json');
     await fsp.writeFile(recFile, JSON.stringify(makeValidRecord(), null, 2), 'utf8');
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eH = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
     assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eH.deps), eH.err, 'handoff start');
     const rOffer = await deliverText(ws.succHome, ws.workDir, succId, eH.posts()[0].body.text, { routes, clock, uuidStart: 310 });
@@ -873,8 +873,8 @@ test('handoff S9b: copy of a copy carries copyOf once; crash after switch write 
     const copy2Post = rSw2.posts().find((p) => p.path === msgsPath(succ2Id) && parseHeader(p.body.text.split('\n')[0])?.typ === 'WORK');
     assert.ok(copy2Post, 'expected copy2 WORK POST to succ2');
     const { text: copy2Text } = extractBodyText(copy2Post.body.text);
-    const kopieLines = copy2Text.match(/^copy_of=/gm) ?? [];
-    assert.equal(kopieLines.length, 1, `copy of a copy must have exactly 1 copyOf line (M-copy-nested), got:\n${copy2Text}`);
+    const copyLines = copy2Text.match(/^copy_of=/gm) ?? [];
+    assert.equal(copyLines.length, 1, `copy of a copy must have exactly 1 copyOf line (M-copy-nested), got:\n${copy2Text}`);
     const pFinal = await readJson(projFile);
     const copy2 = pFinal.slots[0].events.find((e) => e.target.sessionId === succ2Id && e.typ === 'WORK');
     assert.equal(copy2.copyOf === copy1.eventId || copy2.copyOf === origWorkId, true);

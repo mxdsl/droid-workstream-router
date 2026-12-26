@@ -7,7 +7,7 @@ import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { FORMAT_VERSION, STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { buildMessage, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
 import * as projectMod from '../workstream-router/bin/handoff.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import { OS_LOCK } from './helpers/platform.mjs';
 import { reuseSetup } from './helpers/reuse-setup.mjs';
 import { assertStateInTemp, isInsideDir, normPath } from '../test-helpers/state-paths.mjs';
@@ -319,7 +319,7 @@ async function runAsk(ws, { routes, mainId, seatName, clock, uuidStart = 300, js
   return { code, ...e };
 }
 
-function parseKennwortFromOut(lines) {
+function parsePasscodeFromOut(lines) {
   for (const l of lines) {
     const m = /passcode=(handoff-[0-9a-f]{8}-[0-9a-f]{8})\b/.exec(l);
     if (m) return m[1];
@@ -349,7 +349,7 @@ test('child handoff S1a: wsr handoff ask sends 1 WORK with exact A6 text, atomic
     assert.equal(eAsk.posts()[0].path, msgsPath(childId));
     assert.equal(eAsk.gets().length, 0);
 
-    const kw = parseKennwortFromOut(eAsk.out);
+    const kw = parsePasscodeFromOut(eAsk.out);
     assert.ok(kw, `stdout must contain passcode=, got:\n${eAsk.out.join('\n')}`);
     assert.match(kw, new RegExp(`^handoff-${slot8}-[0-9a-f]{8}$`));
     assert.equal(
@@ -412,9 +412,9 @@ test('child handoff S1b: handoff new starts on slot.hostComputerId with STARTING
 
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     assert.ok(kw);
-    const anfrageBefore = (await readJson(projFile)).slots[0].request;
+    const requestBefore = (await readJson(projFile)).slots[0].request;
 
     const routes = {
       ...baseRoutes,
@@ -442,46 +442,46 @@ test('child handoff S1b: handoff new starts on slot.hostComputerId with STARTING
     assert.equal(createCalls[0].body.brief.includes('Agent model:'), false, 'agent model line must be omitted when slot.models.agent is null');
 
     // Timeline order: STARTING write -> createWorkstream -> MODEL write -> PATCH -> CHECK -> GET messages -> HANDOFF (M11)
-    const idxStartet = timeline.findIndex((t) => t.kind === 'projWrite' && t.snap.handoffs?.some((h) => h.state === 'STARTING' && h.startOpen === true));
+    const idxStarting = timeline.findIndex((t) => t.kind === 'projWrite' && t.snap.handoffs?.some((h) => h.state === 'STARTING' && h.startOpen === true));
     const idxCreate = timeline.findIndex((t) => t.kind === 'fetch' && t.method === 'POST' && t.path === '/api/v0/sessions/workstreams');
-    const idxModell = timeline.findIndex((t) => t.kind === 'projWrite' && t.snap.handoffs?.some((h) => h.state === 'MODEL' && h.to === newSuccId));
+    const idxModel = timeline.findIndex((t) => t.kind === 'projWrite' && t.snap.handoffs?.some((h) => h.state === 'MODEL' && h.to === newSuccId));
     const idxPatch = timeline.findIndex((t) => t.kind === 'fetch' && t.method === 'PATCH' && t.path === sessPath(newSuccId));
     const idxCheck = timeline.findIndex((t) => t.kind === 'fetch' && t.method === 'POST' && t.path === msgsPath(newSuccId) && String(t.body?.text ?? '').startsWith('[wsr/1 CHECK '));
     const idxHandoff = timeline.findIndex((t) => t.kind === 'fetch' && t.method === 'POST' && t.path === msgsPath(newSuccId) && parseHeader(String(t.body?.text ?? '').split('\n')[0])?.typ === 'HANDOFF');
 
-    assert.equal(idxStartet >= 0, true, 'must write STARTING with startOpen before createWorkstream');
-    assert.equal(idxCreate > idxStartet, true, 'STARTING write must precede createWorkstream POST');
-    assert.equal(idxModell > idxCreate, true, 'MODEL write must follow createWorkstream POST');
-    assert.equal(idxPatch > idxModell, true, 'PATCH must follow MODEL write');
+    assert.equal(idxStarting >= 0, true, 'must write STARTING with startOpen before createWorkstream');
+    assert.equal(idxCreate > idxStarting, true, 'STARTING write must precede createWorkstream POST');
+    assert.equal(idxModel > idxCreate, true, 'MODEL write must follow createWorkstream POST');
+    assert.equal(idxPatch > idxModel, true, 'PATCH must follow MODEL write');
     assert.equal(idxCheck > idxPatch, true, 'CHECK must follow PATCH');
     assert.equal(idxHandoff > idxCheck, true, 'HANDOFF must follow CHECK (M11)');
 
     // Check STARTING write carries request lists
-    const startetH = timeline[idxStartet].snap.handoffs.find((h) => h.state === 'STARTING');
-    assert.deepEqual(startetH.beforeStart, anfrageBefore.beforeStart, 'STARTING beforeStart must match request.beforeStart');
-    assert.deepEqual(startetH.openAtStart, anfrageBefore.openAtStart, 'STARTING openAtStart must match request.openAtStart');
-    assert.equal(startetH.started, true);
-    assert.equal(startetH.seq, 1);
+    const startingH = timeline[idxStarting].snap.handoffs.find((h) => h.state === 'STARTING');
+    assert.deepEqual(startingH.beforeStart, requestBefore.beforeStart, 'STARTING beforeStart must match request.beforeStart');
+    assert.deepEqual(startingH.openAtStart, requestBefore.openAtStart, 'STARTING openAtStart must match request.openAtStart');
+    assert.equal(startingH.started, true);
+    assert.equal(startingH.seq, 1);
 
     // Check MODEL write has to, toHost, startOpen === false
-    const modellH = timeline[idxModell].snap.handoffs.find((h) => h.handoffId === startetH.handoffId);
-    assert.equal(modellH.to, newSuccId);
-    assert.equal(modellH.toHost, COMP_SEAT);
-    assert.equal(modellH.startOpen, false);
+    const modelH = timeline[idxModel].snap.handoffs.find((h) => h.handoffId === startingH.handoffId);
+    assert.equal(modelH.to, newSuccId);
+    assert.equal(modelH.toHost, COMP_SEAT);
+    assert.equal(modelH.startOpen, false);
 
     // Check final HANDOFF POST & stored OFFER state
     const handoffPosts = eNew.posts().filter((p) => p.path === msgsPath(newSuccId) && parseHeader(p.body.text.split('\n')[0])?.typ === 'HANDOFF');
     assert.equal(handoffPosts.length, 1, 'expected exactly 1 HANDOFF POST to successor');
     const hBody = extractBodyText(handoffPosts[0].body.text);
-    assert.equal(hBody.text.includes(`handoff=${startetH.handoffId} seq=1`), true);
+    assert.equal(hBody.text.includes(`handoff=${startingH.handoffId} seq=1`), true);
 
     const pFinal = await readJson(projFile);
     assert.equal(pFinal.slots[0].sessionId, childId, 'slot.sessionId must stay unchanged');
-    const hFinal = pFinal.handoffs.find((h) => h.handoffId === startetH.handoffId);
+    const hFinal = pFinal.handoffs.find((h) => h.handoffId === startingH.handoffId);
     assert.equal(hFinal.state, 'OFFER');
     assert.equal(hFinal.record.successor, newSuccId);
 
-    const id8 = startetH.handoffId.slice(0, 8);
+    const id8 = startingH.handoffId.slice(0, 8);
     assert.equal(eNew.out.some((l) => l.includes(`handoff=${id8} successor=${newSuccId}`)), true, `missing handoff=<id8> successor=<to>:\n${eNew.out.join('\n')}`);
     assert.equal(eNew.out.at(-1), `handoff ${id8} state=OFFER`, `last stdout line mismatch:\n${eNew.out.join('\n')}`);
   });
@@ -493,7 +493,7 @@ test('child handoff S1b: handoff new starts on slot.hostComputerId with STARTING
     const { routes: baseRoutes, seat, mainId, clock } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     const routes = {
       ...baseRoutes,
@@ -524,7 +524,7 @@ test('child handoff S1c: seat without hostComputerId starts on stateHost with fa
 
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     const routes = {
       ...baseRoutes,
@@ -568,7 +568,7 @@ test('child handoff S1d: documented multi-home path (ask -> predecessor receive 
     // 1) Main runs handoff ask
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const askPost = rAsk.posts().find((p) => p.path === msgsPath(childId)).body.text;
 
     // 2) Predecessor receives WORK request via wsr receive --file
@@ -620,7 +620,7 @@ test('child handoff S1e: first HANDOFF rejected (403 -> DISCARDED reason=DELIVER
       const { routes: baseRoutes, projFile, seat, mainId, clock } = ctx;
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
 
       const routes = {
         ...baseRoutes,
@@ -660,7 +660,7 @@ test('child handoff S1e: first HANDOFF rejected (403 -> DISCARDED reason=DELIVER
     });
   }
 
-  // 2) Offer deadline (bis) crossed before first HANDOFF send attempt -> DISCARDED reason=DEADLINE, 0 HANDOFF POSTs
+  // 2) Offer deadline (until) crossed before first HANDOFF send attempt -> DISCARDED reason=DEADLINE, 0 HANDOFF POSTs
   await withTempWorkspace(async (ws) => {
     const newSuccId = uid(35);
     const clock = { t: T0 };
@@ -668,14 +668,14 @@ test('child handoff S1e: first HANDOFF rejected (403 -> DISCARDED reason=DELIVER
     const { routes: baseRoutes, projFile, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     const routes = {
       ...baseRoutes,
       'POST /api/v0/sessions/workstreams': { status: 201, json: { sessionId: newSuccId, computerId: COMP_SEAT } },
       ...makeModelCheckRoutes(newSuccId, { answerModelId: 'model-orch' }),
     };
-    const recFile = await writeRecordFile(ws.workDir, 's1e-frist.json', makeValidRecord());
+    const recFile = await writeRecordFile(ws.workDir, 's1e-deadline.json', makeValidRecord());
     let jumped = false;
     const eNew = makeEnv(ws.mainHome, {
       routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 400,
@@ -698,18 +698,18 @@ test('child handoff S1e: first HANDOFF rejected (403 -> DISCARDED reason=DELIVER
     assert.equal(jumped, true, 'ATTEMPT rename hook must fire before HANDOFF POST');
     assert.equal(code, EXIT.FAIL, `DEADLINE HANDOFF must exit 1, got ${code}: ${JSON.stringify(eNew.err)}`);
     const handoffPosts = eNew.posts().filter((p) => p.path === msgsPath(newSuccId) && parseHeader(p.body.text.split('\n')[0])?.typ === 'HANDOFF');
-    assert.equal(handoffPosts.length, 0, 'must send 0 HANDOFF POSTs after crossing bis');
+    assert.equal(handoffPosts.length, 0, 'must send 0 HANDOFF POSTs after crossing until');
     const h = (await readJson(projFile)).handoffs[0];
     const id8 = h.handoffId.slice(0, 8);
     assert.equal(h.state, 'DISCARDED');
     assert.equal(h.reason, 'DEADLINE');
     assert.equal(eNew.out.at(-1), `handoff ${id8} state=DISCARDED reason=DEADLINE`, `last stdout line mismatch (M20):\n${eNew.out.join('\n')}`);
-    const fristCombined = [...eNew.out, ...eNew.err].join('\n');
-    assert.equal(fristCombined.includes('state=OFFER'), false);
+    const deadlineCombined = [...eNew.out, ...eNew.err].join('\n');
+    assert.equal(deadlineCombined.includes('state=OFFER'), false);
     assert.equal(
-      fristCombined.includes(`successor ${newSuccId} has no role in projects on this computer; ask the user to check in the Factory app whether it has other work before archiving it`),
+      deadlineCombined.includes(`successor ${newSuccId} has no role in projects on this computer; ask the user to check in the Factory app whether it has other work before archiving it`),
       true,
-      `missing G6 line on DEADLINE:\n${fristCombined}`,
+      `missing G6 line on DEADLINE:\n${deadlineCombined}`,
     );
   });
 });
@@ -723,7 +723,7 @@ test('child handoff S2a: handoff new rejects missing --file, invalid D1, INVALID
   await withTempWorkspace(async (ws) => {
     const ctx = await setupActiveProject(ws, { confirmWork: true, orchestratorModel: 'model-orch' });
     const { routes, projFile, seat, mainId, clock } = ctx;
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const validFile = await writeRecordFile(ws.workDir, 'valid.json', makeValidRecord());
     const badFile = await writeRecordFile(ws.workDir, 'bad.json', makeValidRecord({ task: '   ' }));
     const rawBase = await fsp.readFile(projFile);
@@ -757,7 +757,7 @@ test('child handoff S2a: handoff new rejects missing --file, invalid D1, INVALID
     const { routes, projFile, seat, mainId, clock } = ctx;
     const eRel = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
     assert.equal(await runCli(['team', 'release', seat.name], eRel.deps), EXIT.OK);
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const rawBefore = await fsp.readFile(projFile);
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', makeValidRecord());
     const e = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
@@ -774,7 +774,7 @@ test('child handoff S2a: handoff new rejects missing --file, invalid D1, INVALID
     const p = await readJson(projFile);
     p.closing = { reason: 'MAIN_ARCHIVED', mainSessionId: mainId, at: new Date(clock.t).toISOString() };
     await writeJson(projFile, p);
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const rawBefore = await fsp.readFile(projFile);
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', makeValidRecord());
     const e = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
@@ -789,7 +789,7 @@ test('child handoff S2a: handoff new rejects missing --file, invalid D1, INVALID
     const ctx = await setupActiveProject(ws, { confirmWork: true, orchestratorModel: null });
     const { routes, projFile, seat, mainId, clock } = ctx;
     assert.equal(seat.models.orchestrator, null);
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const rawBefore = await fsp.readFile(projFile);
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', makeValidRecord());
     const e = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
@@ -808,7 +808,7 @@ test('child handoff S2a: handoff new rejects missing --file, invalid D1, INVALID
       const recFile = await writeRecordFile(ws.workDir, `open-${openState}.json`, makeValidRecord());
       let kw;
       if (openState === 'STARTING' || openState === 'MODEL') {
-        kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+        kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
         const p = await readJson(projFile);
         p.slots[0].handoffSeq = 1;
         p.handoffs = [makeG2HandoffEntry({
@@ -822,7 +822,7 @@ test('child handoff S2a: handoff new rejects missing --file, invalid D1, INVALID
       } else {
         const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
         assert.equal(rAsk.code, EXIT.PENDING, `${openState} ask: ${JSON.stringify(rAsk.err)}`);
-        kw = parseKennwortFromOut(rAsk.out);
+        kw = parsePasscodeFromOut(rAsk.out);
         const startRoutes = openState === 'UNCLEAR'
           ? { ...baseRoutes, 'POST /api/v0/sessions/workstreams': { status: 500, json: { error: 'boom' } } }
           : {
@@ -897,7 +897,7 @@ test('child handoff S2a: handoff new rejects missing --file, invalid D1, INVALID
       await withTempWorkspace(async (ws) => {
         const ctx = await setupActiveProject(ws, { confirmWork: true });
         const { routes, mainStateDir, projFile, seat, mainId, clock } = ctx;
-        const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+        const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
         const recFile = await writeRecordFile(ws.workDir, 'lock.json', makeValidRecord());
         const locksPath = path.join(mainStateDir, 'locks');
         let fired = false;
@@ -938,7 +938,7 @@ test('child handoff S2b: character rule rejects raw U+200B via S1 path (becomes 
     const { routes, projFile, seat, mainId, childId, clock } = ctx;
     const rAsk = await runAsk(ws, { routes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     const badRec = makeValidRecord({ work_state_ref: `branch/with${zwsp}zwsp` });
     const replyFile = path.join(ws.workDir, 'reply-zwsp.txt');
@@ -969,7 +969,7 @@ test('child handoff S2b: character rule rejects raw U+200B via S1 path (becomes 
   await withTempWorkspace(async (ws) => {
     const ctx = await setupActiveProject(ws, { confirmWork: true });
     const { routes, projFile, seat, mainId, clock } = ctx;
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const recFile = await writeRecordFile(ws.workDir, 'direct-fffd.json', makeValidRecord({ evidence_ref: `proof-${fffd}-bad` }));
     const rawBefore = await fsp.readFile(projFile);
 
@@ -986,7 +986,7 @@ test('child handoff S2b: character rule rejects raw U+200B via S1 path (becomes 
 test('child handoff S2c: wsr handoff start rejects STARTING, UNCLEAR, and MODEL with and without --replace as HANDOFF_OPEN with G1 hint and 0 HTTP', { timeout: CASE_MS }, async () => {
   const freeTarget = uid(41);
   for (const state of ['STARTING', 'UNCLEAR', 'MODEL']) {
-    for (const ersetzen of [false, true]) {
+    for (const replace of [false, true]) {
       await withTempWorkspace(async (ws) => {
         const ctx = await setupActiveProject(ws, {
           confirmWork: true,
@@ -998,12 +998,12 @@ test('child handoff S2c: wsr handoff start rejects STARTING, UNCLEAR, and MODEL 
         if (state === 'UNCLEAR') {
           const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
           assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-          kw = parseKennwortFromOut(rAsk.out);
+          kw = parsePasscodeFromOut(rAsk.out);
           const failRoutes = { ...baseRoutes, 'POST /api/v0/sessions/workstreams': { status: 500, json: { error: 'boom' } } };
           const eUnk = makeEnv(ws.mainHome, { routes: failRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 320 });
           assert.equal(await runCli(['handoff', 'new', seat.name, '--file', recFile, '--passcode', kw], eUnk.deps), EXIT.PENDING);
         } else {
-          kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+          kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
           const p = await readJson(projFile);
           p.slots[0].handoffSeq = 1;
           p.handoffs = [makeG2HandoffEntry({
@@ -1019,10 +1019,10 @@ test('child handoff S2c: wsr handoff start rejects STARTING, UNCLEAR, and MODEL 
         const rawBefore = await fsp.readFile(projFile);
 
         const eStart = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 400 });
-        const argv = ['handoff', 'start', seat.name, '--to', freeTarget, '--file', recFile, '--passcode', kw, ...(ersetzen ? ['--replace'] : [])];
+        const argv = ['handoff', 'start', seat.name, '--to', freeTarget, '--file', recFile, '--passcode', kw, ...(replace ? ['--replace'] : [])];
         assertStateInTemp(ws.mainHome, argv, eStart.deps);
         const code = await runCli(argv, eStart.deps);
-        const tag = `${state}/ersetzen=${ersetzen}`;
+        const tag = `${state}/replace=${replace}`;
         assert.equal(code, EXIT.REJECTED, `${tag}: expected exit 7, got ${code}: ${JSON.stringify(eStart.err)}`);
         assert.match(eStart.err.join('\n'), /^HANDOFF_OPEN:/m, `${tag}: expected HANDOFF_OPEN`);
         const allOut = [...eStart.out, ...eStart.err].join('\n');
@@ -1047,7 +1047,7 @@ test('child handoff S2d: redaction rule rejects fk-prefixed branch ref after S1 
     const { routes, projFile, seat, mainId, childId, clock } = ctx;
     const rAsk = await runAsk(ws, { routes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     const rec = makeValidRecord({ work_state_ref: fkBranch });
     const replyFile = path.join(ws.workDir, 'reply-fk.txt');
@@ -1078,7 +1078,7 @@ test('child handoff S2d: redaction rule rejects fk-prefixed branch ref after S1 
   await withTempWorkspace(async (ws) => {
     const ctx = await setupActiveProject(ws, { confirmWork: true });
     const { routes, projFile, seat, mainId, clock } = ctx;
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const recFile = await writeRecordFile(ws.workDir, 'direct-redacted.json', makeValidRecord({ evidence_ref: 'commit/[REDACTED]' }));
     const rawBefore = await fsp.readFile(projFile);
 
@@ -1099,7 +1099,7 @@ test('child handoff S2e: handoff new --replace in OFFER and RECORD (incl. confir
     const { routes: baseRoutes, projFile, seat, mainId, clock } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     const routes = {
       ...baseRoutes,
@@ -1156,7 +1156,7 @@ test('child handoff S2f: handoff start --to <to> of a router-started entry (afte
       extraSessions: [{ id: startedTo, title: 'RenamedSession', computerId: COMP_SEAT }],
     });
     const { routes, projFile, seat, mainId, childId, clock } = ctx;
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const hId = uid(744);
     const p = await readJson(projFile);
     p.slots[0].handoffSeq = 1;
@@ -1188,7 +1188,7 @@ test('child handoff S2f: handoff start --to <to> of a router-started entry (afte
     const { routes: baseRoutes, projFile, seat, mainId, clock } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     const failModelRoutes = {
       ...baseRoutes,
@@ -1224,7 +1224,7 @@ test('child handoff S2f: handoff start --to <to> of a router-started entry (afte
     const { routes: baseRoutes, projFile, seat, mainId, clock } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     const routes = {
       ...baseRoutes,
@@ -1269,7 +1269,7 @@ test('child handoff S2g: handoff new rejects missing/empty --passcode (exit 2), 
     const ctx = await setupActiveProject(ws, { confirmWork: true });
     const { routes, projFile, seat, mainId, clock } = ctx;
     const recFile = await writeRecordFile(ws.workDir, 's2g.json', makeValidRecord());
-    const rawNoAnf = await fsp.readFile(projFile);
+    const rawNoReq = await fsp.readFile(projFile);
 
     // 1) Missing --passcode & empty --passcode -> exit 2 usage:
     for (const argv of [
@@ -1281,20 +1281,20 @@ test('child handoff S2g: handoff new rejects missing/empty --passcode (exit 2), 
       assert.equal(await runCli(argv, e.deps), EXIT.USAGE);
       assert.match(e.err.join('\n'), /^usage:/m);
       assert.equal(e.calls.length, 0);
-      assert.deepEqual(await fsp.readFile(projFile), rawNoAnf);
+      assert.deepEqual(await fsp.readFile(projFile), rawNoReq);
     }
 
     // 2) Without request -> REQUEST_MISSING (7)
     const fakeKw = `handoff-${seat.roleId.slice(0, 8).toLowerCase()}-11223344`;
-    const eNoAnf = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
-    assert.equal(await runCli(['handoff', 'new', seat.name, '--file', recFile, '--passcode', fakeKw], eNoAnf.deps), EXIT.REJECTED);
-    assert.match(eNoAnf.err.join('\n'), /^REQUEST_MISSING:/m);
-    assert.equal([...eNoAnf.out, ...eNoAnf.err].join('\n').includes('wsr handoff ask'), true);
-    assert.equal(eNoAnf.calls.length, 0);
-    assert.deepEqual(await fsp.readFile(projFile), rawNoAnf);
+    const eNoReq = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
+    assert.equal(await runCli(['handoff', 'new', seat.name, '--file', recFile, '--passcode', fakeKw], eNoReq.deps), EXIT.REJECTED);
+    assert.match(eNoReq.err.join('\n'), /^REQUEST_MISSING:/m);
+    assert.equal([...eNoReq.out, ...eNoReq.err].join('\n').includes('wsr handoff ask'), true);
+    assert.equal(eNoReq.calls.length, 0);
+    assert.deepEqual(await fsp.readFile(projFile), rawNoReq);
 
-    // 3) Anfrage belonging to an earlier seat holder (from !== slot.sessionId) -> REQUEST_MISSING (7)
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    // 3) Request belonging to an earlier seat holder (from !== slot.sessionId) -> REQUEST_MISSING (7)
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const pStale = await readJson(projFile);
     pStale.slots[0].request.from = uid(999);
     await writeJson(projFile, pStale);
@@ -1306,7 +1306,7 @@ test('child handoff S2g: handoff new rejects missing/empty --passcode (exit 2), 
     assert.deepEqual(await fsp.readFile(projFile), rawStale);
 
     // 4) Wrong passcode -> WRONG_PASSCODE (7)
-    const kwValid = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kwValid = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const rawValid = await fsp.readFile(projFile);
     const eWrong = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
     assert.equal(await runCli(['handoff', 'new', seat.name, '--file', recFile, '--passcode', `${kwValid.slice(0, -4)}dead`], eWrong.deps), EXIT.REJECTED);
@@ -1422,7 +1422,7 @@ test('child handoff S2i: handoff start title check rejects own/uppercase/other-s
 
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's2i.json', makeValidRecord());
 
     // /1 -> 500 (UNCLEAR)
@@ -1497,7 +1497,7 @@ test('child handoff S2i: handoff start title check rejects own/uppercase/other-s
       { id: nonStringTitleId, title: 12345, computerId: COMP_SEAT },
     ]);
 
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const recFile = await writeRecordFile(ws.workDir, 's2i-2.json', makeValidRecord());
     const rawBefore = await fsp.readFile(projFile);
 
@@ -1534,7 +1534,7 @@ test('child handoff S2i: handoff start title check rejects own/uppercase/other-s
             computerId: COMP_SEAT,
           }],
         });
-        const kwOk = await writeAnfrage({ stateDir: cOk.mainStateDir, seat: cOk.seat.roleId });
+        const kwOk = await writeHandoffRequest({ stateDir: cOk.mainStateDir, seat: cOk.seat.roleId });
         const rfOk = await writeRecordFile(wsOk.workDir, 'ok.json', makeValidRecord());
         const eOk = makeEnv(wsOk.mainHome, { routes: cOk.routes, env: { FACTORY_SESSION_ID: cOk.mainId }, clock, uuidStart: 440 });
         const code = await runCli(['handoff', 'start', cOk.seat.name, '--to', targetId, '--file', rfOk, '--passcode', kwOk], eOk.deps);
@@ -1556,7 +1556,7 @@ test('child handoff S2j: handoff start requires --passcode (exit 2) and checks r
     });
     const { routes, projFile, seat, mainId, clock } = ctx;
     const recFile = await writeRecordFile(ws.workDir, 's2j.json', makeValidRecord());
-    const rawNoAnf = await fsp.readFile(projFile);
+    const rawNoReq = await fsp.readFile(projFile);
 
     // Missing --passcode -> exit 2 usage:, 0 HTTP (catches M4 and an earlier version accepted it)
     for (const argv of [
@@ -1569,19 +1569,19 @@ test('child handoff S2j: handoff start requires --passcode (exit 2) and checks r
       assert.equal(code, EXIT.USAGE, `missing/empty --passcode must exit 2 (M4), got ${code}: ${JSON.stringify(e.err)}`);
       assert.match(e.err.join('\n'), /^usage:/m);
       assert.equal(e.calls.length, 0);
-      assert.deepEqual(await fsp.readFile(projFile), rawNoAnf);
+      assert.deepEqual(await fsp.readFile(projFile), rawNoReq);
     }
 
     // Without request -> REQUEST_MISSING, 0 HTTP (no GET either)
     const fakeKw = `handoff-${seat.roleId.slice(0, 8).toLowerCase()}-12345678`;
-    const eNoAnf = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
-    assert.equal(await runCli(['handoff', 'start', seat.name, '--to', freeTarget, '--file', recFile, '--passcode', fakeKw], eNoAnf.deps), EXIT.REJECTED);
-    assert.match(eNoAnf.err.join('\n'), /^REQUEST_MISSING:/m);
-    assert.equal(eNoAnf.calls.length, 0, 'REQUEST_MISSING must make 0 HTTP (no GET)');
-    assert.deepEqual(await fsp.readFile(projFile), rawNoAnf);
+    const eNoReq = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
+    assert.equal(await runCli(['handoff', 'start', seat.name, '--to', freeTarget, '--file', recFile, '--passcode', fakeKw], eNoReq.deps), EXIT.REJECTED);
+    assert.match(eNoReq.err.join('\n'), /^REQUEST_MISSING:/m);
+    assert.equal(eNoReq.calls.length, 0, 'REQUEST_MISSING must make 0 HTTP (no GET)');
+    assert.deepEqual(await fsp.readFile(projFile), rawNoReq);
 
     // Earlier seat holder request -> REQUEST_MISSING, 0 HTTP
-    const kw = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const pStale = await readJson(projFile);
     pStale.slots[0].request.from = uid(998);
     await writeJson(projFile, pStale);
@@ -1593,7 +1593,7 @@ test('child handoff S2j: handoff start requires --passcode (exit 2) and checks r
     assert.deepEqual(await fsp.readFile(projFile), rawStale);
 
     // Wrong passcode -> WRONG_PASSCODE, 0 HTTP (no GET either)
-    const kwValid = await writeAnfrage({ stateDir: ctx.mainStateDir, seat: seat.roleId });
+    const kwValid = await writeHandoffRequest({ stateDir: ctx.mainStateDir, seat: seat.roleId });
     const rawValid = await fsp.readFile(projFile);
     const eWrong = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
     assert.equal(await runCli(['handoff', 'start', seat.name, '--to', freeTarget, '--file', recFile, '--passcode', `${kwValid.slice(0, -4)}cafe`], eWrong.deps), EXIT.REJECTED);
@@ -1625,7 +1625,7 @@ test('child handoff S2j: handoff start requires --passcode (exit 2) and checks r
           extraSessions: [{ id: freeTarget, title: 'ManualFree', computerId: COMP_OTHER }],
         });
         const { routes, mainStateDir, projFile, seat, mainId, clock } = ctx;
-        const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+        const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
         const recFile = await writeRecordFile(ws.workDir, 's2j-lock.json', makeValidRecord());
         const locksPath = path.join(mainStateDir, 'locks');
         let fired = false;
@@ -1677,7 +1677,7 @@ test('child handoff S2k: wsr handoff ask rejects with HANDOFF_OPEN in all 5 open
       } else {
         const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
         assert.equal(rAsk.code, EXIT.PENDING, `${openState} initial ask: ${JSON.stringify(rAsk.err)}`);
-        const kw = parseKennwortFromOut(rAsk.out);
+        const kw = parsePasscodeFromOut(rAsk.out);
         const startRoutes = openState === 'UNCLEAR'
           ? { ...baseRoutes, 'POST /api/v0/sessions/workstreams': { status: 500, json: { error: 'boom' } } }
           : {
@@ -1760,7 +1760,7 @@ test('child handoff S2l: handoff new preflight rejects missing/malformed FACTORY
       await withTempWorkspace(async (ws) => {
         const ctx = await setupActiveProject(ws, { confirmWork: true });
         const { routes, mainStateDir, projFile, seat, mainId, clock } = ctx;
-        const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+        const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
         const recFile = await writeRecordFile(ws.workDir, 's2l-preflight.json', makeValidRecord());
         const snapBefore = await hashStateDir(mainStateDir);
         const rawBefore = await fsp.readFile(projFile);
@@ -1790,8 +1790,8 @@ test('child handoff S2l: handoff new preflight rejects missing/malformed FACTORY
       const p = await readJson(projFile);
       p.closing = { reason: 'MAIN_ARCHIVED', mainSessionId: mainId, at: new Date(clock.t).toISOString() };
       await writeJson(projFile, p);
-      const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
-      const recFile = await writeRecordFile(ws.workDir, 's2l-schliesst.json', makeValidRecord());
+      const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
+      const recFile = await writeRecordFile(ws.workDir, 's2l-closing.json', makeValidRecord());
       const rawBefore = await fsp.readFile(projFile);
 
       const argv = ['handoff', 'new', seat.name, '--file', recFile, '--passcode', kw, ...(dry ? ['--dry'] : [])];
@@ -1809,8 +1809,8 @@ test('child handoff S2l: handoff new preflight rejects missing/malformed FACTORY
   await withTempWorkspace(async (ws) => {
     const ctx = await setupActiveProject(ws, { confirmWork: true, orchestratorModel: null });
     const { routes, mainStateDir, projFile, seat, mainId, clock } = ctx;
-    const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
-    const recFile = await writeRecordFile(ws.workDir, 's2l-modell.json', makeValidRecord());
+    const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
+    const recFile = await writeRecordFile(ws.workDir, 's2l-model.json', makeValidRecord());
     const rawBefore = await fsp.readFile(projFile);
 
     const argv = ['handoff', 'new', seat.name, '--file', recFile, '--passcode', kw];
@@ -1827,12 +1827,12 @@ test('child handoff S2l: handoff new preflight rejects missing/malformed FACTORY
   await withTempWorkspace(async (ws) => {
     const ctx = await setupActiveProject(ws, { confirmWork: true });
     const { routes, mainStateDir, projFile, seat, mainId, childId, clock } = ctx;
-    const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
     const p = await readJson(projFile);
     p.slots[0].handoffSeq = 1;
     p.handoffs = [makeG2HandoffEntry({ roleId: seat.roleId, from: childId, startOpen: true, state: 'UNCLEAR' })];
     await writeJson(projFile, p);
-    const recFile = await writeRecordFile(ws.workDir, 's2l-offen.json', makeValidRecord());
+    const recFile = await writeRecordFile(ws.workDir, 's2l-open.json', makeValidRecord());
     const rawBefore = await fsp.readFile(projFile);
 
     const argv = ['handoff', 'new', seat.name, '--file', recFile, '--passcode', kw];
@@ -1855,7 +1855,7 @@ test('child handoff S2m: due handoff offer with missing FACTORY_API_KEY exits 1 
 
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's2m-due.json', makeValidRecord());
 
     const startRoutes = {
@@ -1869,11 +1869,11 @@ test('child handoff S2m: due handoff offer with missing FACTORY_API_KEY exits 1 
     const pOffer = await readJson(projFile);
     assert.equal(pOffer.handoffs.length, 1);
     assert.equal(pOffer.handoffs[0].state, 'OFFER');
-    const bisMs = Date.parse(pOffer.handoffs[0].until);
-    assert.equal(Number.isFinite(bisMs), true, 'expected finite handoff offer deadline (bis)');
+    const untilMs = Date.parse(pOffer.handoffs[0].until);
+    assert.equal(Number.isFinite(untilMs), true, 'expected finite handoff offer deadline (until)');
 
     // Advance clock past the handoff offer deadline so maintainDueHandoffs would expire it if reached
-    clock.t = bisMs + MIN;
+    clock.t = untilMs + MIN;
     const rawBefore = await fsp.readFile(projFile);
     const snapBefore = await hashStateDir(mainStateDir);
     const locksDir = path.join(mainStateDir, 'locks');
@@ -1918,7 +1918,7 @@ test('child handoff S2n: handoff new --dry with missing FACTORY_API_KEY / invali
     await withTempWorkspace(async (ws) => {
       const ctx = await setupActiveProject(ws, { confirmWork: true });
       const { routes, mainStateDir, seat, mainId, clock } = ctx;
-      const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+      const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
       const recFile = await writeRecordFile(ws.workDir, 's2n-dry-creds.json', makeValidRecord());
       const snapBefore = await hashStateDir(mainStateDir);
 
@@ -1939,7 +1939,7 @@ test('child handoff S2n: handoff new --dry with missing FACTORY_API_KEY / invali
   await withTempWorkspace(async (ws) => {
     const ctx = await setupActiveProject(ws, { confirmWork: true });
     const { routes, mainStateDir, seat, mainId, clock } = ctx;
-    const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
     const recFile = await writeRecordFile(ws.workDir, 's2n-old-fmt.json', makeValidRecord());
 
     const fmtFile = path.join(mainStateDir, 'format.json');

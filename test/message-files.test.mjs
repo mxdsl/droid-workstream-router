@@ -683,8 +683,8 @@ test('L2 team add --text-file keeps input file in messages/ on non-zero exit (co
     await fsp.mkdir(ws.messagesDir, { recursive: true });
 
     // 1) Refused with REQUIRES_FORCE (exit 7)
-    const fSofort = path.join(ws.messagesDir, 'sofort.txt');
-    await fsp.writeFile(fSofort, 'Task needing sofort\n', 'utf8');
+    const fForce = path.join(ws.messagesDir, 'force.txt');
+    await fsp.writeFile(fForce, 'Task needing --force\n', 'utf8');
     const routes = makeSessionRoutes(
       [
         { id: mainId, title: 'Main', computerId: COMP_MAIN },
@@ -693,10 +693,10 @@ test('L2 team add --text-file keeps input file in messages/ on non-zero exit (co
       { 'POST /api/v0/sessions/workstreams': { status: 400, json: { error: 'rejected' } } },
     );
     const e7 = makeEnv(ws.home, { routes, withFakeDroid: true, env: { FACTORY_SESSION_ID: mainId } });
-    const argv7 = ['team', 'add', '--existing', newChildId, '--model', 'model-orch', '--text-file', fSofort];
+    const argv7 = ['team', 'add', '--existing', newChildId, '--model', 'model-orch', '--text-file', fForce];
     assertStateInTemp(ws.home, argv7, e7.deps);
     assert.equal(await runCli(argv7, e7.deps), EXIT.REJECTED);
-    assert.equal(exists(fSofort), true);
+    assert.equal(exists(fForce), true);
 
     // 2) Template custom with createWorkstream 400 -> exit 1
     const fTpl = path.join(ws.messagesDir, 'tpl-fail.txt');

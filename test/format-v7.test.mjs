@@ -265,7 +265,7 @@ test('main handoff S13e: unknown wire type answers with NACK UNKNOWN_TYPE, and M
     const mainStateDir = pathMod(process.platform).join(ws.mainHome, STATE_DIR_NAME);
     const { file: projFile, data: projBefore } = await readSingleProject(mainStateDir);
     const seat = projBefore.slots[0];
-    const { mainwechselEventIds } = await switchByHand({
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir,
       projectId: projBefore.projectId,
       successorId: succId,
@@ -273,7 +273,7 @@ test('main handoff S13e: unknown wire type answers with NACK UNKNOWN_TYPE, and M
       at: new Date(T0).toISOString(),
       status: 'OPEN',
     });
-    const mwEvId = mainwechselEventIds[0];
+    const mwEvId = mainSwitchEventIds[0];
 
     const eTick = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 300 });
     assertStateInTemp(ws.mainHome, ['tick'], eTick.deps);

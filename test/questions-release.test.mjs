@@ -6,7 +6,7 @@ import path from 'node:path';
 import { buildMessage, buildReply, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { FORMAT_VERSION, STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import { makeMutationRecordingFs } from '../test-helpers/recording-fs.mjs';
 import '../test-helpers/skip-disk-sync.mjs';
 
@@ -269,10 +269,10 @@ async function attachChildViaAssign({
 }
 
 function makeAssignEvent(proj, { eventId, roleId, sessionId, name, at, deadlineAt, attempts, state = 'OPEN', endState = null }) {
-  const bis = new Date(Date.parse(at) + 50 * MIN).toISOString();
+  const until = new Date(Date.parse(at) + 50 * MIN).toISOString();
   const msg = buildMessage({
     typ: 'ASSIGN', eventId, projectId: proj.projectId, from: proj.main.sessionId,
-    target: sessionId, roleId, name: proj.name, text: `project=${proj.name} mainHost=${proj.stateHost} until=${bis}`,
+    target: sessionId, roleId, name: proj.name, text: `project=${proj.name} mainHost=${proj.stateHost} until=${until}`,
   });
   return {
     eventId, typ: 'ASSIGN', kind: 'slot', target: { sessionId, name },
@@ -400,7 +400,7 @@ test('questions and answers roundtrip across two children with identical text', 
           },
         ]);
 
-        // The user decides one answer applies to both: the main sends it to each child with --source nutzer
+        // The user decides one answer applies to both: the main sends it to each child with --source user
         // (one by full id, one by 8-hex prefix) -> 2 ANSWER POSTs
         const ansPosts = [];
         for (const [idx, [qRef, cid, home, src, ansText]] of [
@@ -686,7 +686,7 @@ test('answer validates --source, rejects second answer and bad ids, supports --f
     }
     assert.deepEqual(await fsp.readFile(projPath), snapBefore);
 
-    // Answer q1 via --file with task:<id>, q2 via stdin with regel:<id>
+    // Answer q1 via --file with task:<id>, q2 via stdin with rule:<id>
     const ansFile = path.join(mainHome, 'ans.txt');
     await fsp.writeFile(ansFile, 'From file answer.', 'utf8');
     const eA1 = makeEnv(mainHome, { clock, env: { FACTORY_SESSION_ID: mainId }, routes: okPost(childId) });
@@ -909,22 +909,22 @@ test('team release refuses unknown/ambiguous names and non-ACTIVE states with ze
     const clock = { t: Date.parse(t0) };
     const { stateDir, proj } = await setupActiveProject(mainHome, mainId, { clock });
 
-    const rZuo = roleUid('11111111', 1), rLoe = roleUid('22222222', 2), rGel = roleUid('33333333', 3);
+    const rAssigning = roleUid('11111111', 1), rReleasing = roleUid('22222222', 2), rReleased = roleUid('33333333', 3);
     const rDup1 = roleUid('44444444', 4), rDup2 = roleUid('55555555', 5);
-    const aEv = makeAssignEvent(proj, { eventId: uid(301), roleId: rZuo, sessionId: uid(11), name: 'Assigning', at: t0 });
+    const aEv = makeAssignEvent(proj, { eventId: uid(301), roleId: rAssigning, sessionId: uid(11), name: 'Assigning', at: t0 });
     proj.slots.push(
       {
-        roleId: rZuo, name: 'Assigning', source: { kind: 'existing', id: uid(11) },
+        roleId: rAssigning, name: 'Assigning', source: { kind: 'existing', id: uid(11) },
         sessionId: uid(11), hostComputerId: COMP_A, models: { orchestrator: null, agent: null },
         state: 'ASSIGNING', workText: 'w', events: [aEv],
       },
       {
-        roleId: rLoe, name: 'Releasing', source: { kind: 'existing', id: uid(12) },
+        roleId: rReleasing, name: 'Releasing', source: { kind: 'existing', id: uid(12) },
         sessionId: uid(12), hostComputerId: COMP_A, models: { orchestrator: null, agent: null },
         state: 'RELEASING', workText: 'w', events: [],
       },
       {
-        roleId: rGel, name: 'Released', source: { kind: 'existing', id: uid(13) },
+        roleId: rReleased, name: 'Released', source: { kind: 'existing', id: uid(13) },
         sessionId: uid(13), hostComputerId: COMP_A, models: { orchestrator: null, agent: null },
         state: 'RELEASED', workText: 'w', events: [],
       },
@@ -953,17 +953,17 @@ test('team release refuses unknown/ambiguous names and non-ACTIVE states with ze
     assert.ok(eAmb.err[0].includes('  - 44444444 ACTIVE Twin'));
     assert.ok(eAmb.err[0].includes('  - 55555555 ACTIVE Twin'));
 
-    const eZuo = makeEnv(mainHome, { clock, env: { FACTORY_SESSION_ID: mainId } });
-    assert.equal(await runCli(['team', 'release', 'Assigning'], eZuo.deps), EXIT.REJECTED);
-    assert.match(eZuo.err[0], new RegExp(`INVALID_STATE: seat is being assigned; the assignment expires at ${aEv.deadlineAt}`));
+    const eAssigning = makeEnv(mainHome, { clock, env: { FACTORY_SESSION_ID: mainId } });
+    assert.equal(await runCli(['team', 'release', 'Assigning'], eAssigning.deps), EXIT.REJECTED);
+    assert.match(eAssigning.err[0], new RegExp(`INVALID_STATE: seat is being assigned; the assignment expires at ${aEv.deadlineAt}`));
 
-    const eLoe = makeEnv(mainHome, { clock, env: { FACTORY_SESSION_ID: mainId } });
-    assert.equal(await runCli(['team', 'release', 'Releasing'], eLoe.deps), EXIT.REJECTED);
-    assert.match(eLoe.err[0], /INVALID_STATE: seat is already being released/);
+    const eReleasing = makeEnv(mainHome, { clock, env: { FACTORY_SESSION_ID: mainId } });
+    assert.equal(await runCli(['team', 'release', 'Releasing'], eReleasing.deps), EXIT.REJECTED);
+    assert.match(eReleasing.err[0], /INVALID_STATE: seat is already being released/);
 
-    const eGel = makeEnv(mainHome, { clock, env: { FACTORY_SESSION_ID: mainId } });
-    assert.equal(await runCli(['team', 'release', 'Released'], eGel.deps), EXIT.REJECTED);
-    assert.match(eGel.err[0], /INVALID_STATE: Seat is RELEASED; release requires ACTIVE/);
+    const eReleased = makeEnv(mainHome, { clock, env: { FACTORY_SESSION_ID: mainId } });
+    assert.equal(await runCli(['team', 'release', 'Released'], eReleased.deps), EXIT.REJECTED);
+    assert.match(eReleased.err[0], /INVALID_STATE: Seat is RELEASED; release requires ACTIVE/);
 
     assert.deepEqual(await snapshotTree(stateDir), before);
   });
@@ -1022,9 +1022,9 @@ test('RELEASE ending via 403 or deadline sets seat RELEASED; child rejects proje
           typ: 'ASSIGN', eventId: uid(777), projectId: projQ, from: mainQ, target: childA, roleId: roleQ,
           name: 'Project Q', text: `project=Project Q mainHost=${COMP_B} until=${new Date(clock.t + 50 * MIN).toISOString()}`,
         }).body;
-        const eBelegt = makeEnv(childAHome, { clock, env: { FACTORY_SESSION_ID: childA }, routes: okPost(mainQ) });
-        assert.equal(await runCli(['receive', assignQ], eBelegt.deps), EXIT.FAIL);
-        assert.match(eBelegt.posts()[0].body.text, /reason=OCCUPIED project=Project P/);
+        const eOccupied = makeEnv(childAHome, { clock, env: { FACTORY_SESSION_ID: childA }, routes: okPost(mainQ) });
+        assert.equal(await runCli(['receive', assignQ], eOccupied.deps), EXIT.FAIL);
+        assert.match(eOccupied.posts()[0].body.text, /reason=OCCUPIED project=Project P/);
 
         // After wsr detach, the same ASSIGN from Q is accepted
         const eDet = makeEnv(childAHome, { clock, env: { FACTORY_SESSION_ID: childA } });
@@ -1210,15 +1210,15 @@ test('lost ACK on ASSIGN transitions to RELEASING and sends RELEASE at +60 min, 
 });
 
 // ---------------------------------------------------------------------------
-// 9. RELEASE arrives before late ASSIGN at exact bis (plus bis - 1s control)
+// 9. RELEASE arrives before late ASSIGN at exact until (plus until - 1s control)
 // ---------------------------------------------------------------------------
-test('RELEASE before late ASSIGN at exact bis leaves child free and sets main seat RELEASED; bis - 1s control accepts', async () => {
+test('RELEASE before late ASSIGN at exact until leaves child free and sets main seat RELEASED; until - 1s control accepts', async () => {
   await withTempHome(async (mainHome) => {
     await withTempHome(async (childHome) => {
       await withTempHome(async (controlHome) => {
         const mainId = uid(1), childId = uid(2);
         const t0 = '2026-05-01T12:00:00.000Z';
-        const bisMs = Date.parse(t0) + 50 * MIN;
+        const untilMs = Date.parse(t0) + 50 * MIN;
         const mainClock = { t: Date.parse(t0) };
         const { stateDir: mainState } = await setupActiveProject(mainHome, mainId, { clock: mainClock });
 
@@ -1238,11 +1238,11 @@ test('RELEASE before late ASSIGN at exact bis leaves child free and sets main se
           },
         });
         assert.equal(await runCli(['team', 'add', '--existing', childId, '--model', 'unchanged', '--text-file', wf], eAdd.deps), EXIT.OK);
-        assert.ok(assignBody.includes(`until=${new Date(bisMs).toISOString()}`), assignBody);
+        assert.ok(assignBody.includes(`until=${new Date(untilMs).toISOString()}`), assignBody);
 
-        // Control case: child clock at bis - 1s with no prior RELEASE accepts the ASSIGN
+        // Control case: child clock at until - 1s with no prior RELEASE accepts the ASSIGN
         const eCtrl = makeEnv(controlHome, {
-          clock: { t: bisMs - 1000 }, env: { FACTORY_SESSION_ID: childId }, routes: okPost(mainId),
+          clock: { t: untilMs - 1000 }, env: { FACTORY_SESSION_ID: childId }, routes: okPost(mainId),
         });
         assert.equal(await runCli(['receive', assignBody], eCtrl.deps), EXIT.OK);
         assert.match(eCtrl.posts()[0].body.text, /^\[wsr\/1 ACK /);
@@ -1264,7 +1264,7 @@ test('RELEASE before late ASSIGN at exact bis leaves child free and sets main se
         assert.ok(releaseBody);
 
         // Child at exact until: RELEASE -> NACK(UNASSIGNED), no write; then late ASSIGN -> NACK, still free
-        const childClock = { t: bisMs };
+        const childClock = { t: untilMs };
         let nackRel = null, nackAssign = null;
         const eChildRel = makeEnv(childHome, {
           clock: childClock, env: { FACTORY_SESSION_ID: childId },
@@ -2240,7 +2240,7 @@ test('rejected answer during open seat handoff is dropped so handoff confirm sen
           task: 'Finish work', status: 'In progress', work_state_ref: 'branch:feat/q',
           evidence_ref: 'check:1', next_step: 'Apply answer',
         }, null, 2), 'utf8');
-        const kw = await writeAnfrage({ stateDir: mainState, seat: seat.roleId });
+        const kw = await writeHandoffRequest({ stateDir: mainState, seat: seat.roleId });
         const handoffRoutes = {
           'GET /api/v0/computers': computersList([{ id: COMP_A, name: 'Host Alpha' }, { id: COMP_B, name: 'Host Beta' }]),
           'GET /api/v0/sessions/workstreams/home': homePage([

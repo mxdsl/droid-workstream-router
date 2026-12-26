@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { FORMAT_VERSION, STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { mainwechselText, switchByHand } from './helpers/main-handoff.mjs';
+import { mainSwitchText, switchByHand } from './helpers/main-handoff.mjs';
 import { readJson } from '../test-helpers/json-files.mjs';
 import { makeMutationRecordingFs } from '../test-helpers/recording-fs.mjs';
 import { assertStateInTemp, normPath } from '../test-helpers/state-paths.mjs';
@@ -17,7 +17,7 @@ import {
   uid,
 } from '../test-helpers/session-api.mjs';
 
-// Coverage for wsr handoff main-switch <seat> (--dry, --json, slot8, format 6->7, CLOSING, mw.an mismatch, W0 lockMain).
+// Coverage for wsr handoff main-switch <seat> (--dry, --json, slot8, format 6->7, CLOSING, mw.to mismatch, W0 lockMain).
 
 const FAKE_KEY = 'test-key-not-real';
 const T0 = Date.parse('2026-06-01T12:00:00.000Z');
@@ -75,7 +75,7 @@ function makeEnv(homeDir, { routes = {}, env = {}, clock, uuidStart = 100, fsOve
 
 async function writeJson(p, v) { await fsp.writeFile(p, `${JSON.stringify(v, null, 2)}\n`, 'utf8'); }
 
-async function setupFailedMainwechsel(ws, { clock }) {
+async function setupFailedMainSwitch(ws, { clock }) {
   const mainId = uid(1), succId = uid(2), childId = uid(3), handoffId = uid(901);
   const projectName = 'Project Alpha';
   const routes = makeSessionRoutes([
@@ -108,7 +108,7 @@ async function setupFailedMainwechsel(ws, { clock }) {
   const projFile = path.join(projDir, (await fsp.readdir(projDir)).find((f) => f.endsWith('.json')));
   const proj = await readJson(projFile);
   const atIso = new Date(clock.t).toISOString();
-  const { mainwechselEventIds } = await switchByHand({
+  const { mainSwitchEventIds } = await switchByHand({
     stateDir: eStart.stateDir, projectId: proj.projectId, successorId: succId,
     handoffId, at: atIso, status: 'OPEN',
   });
@@ -119,7 +119,7 @@ async function setupFailedMainwechsel(ws, { clock }) {
   for (const ev of p.mainEvents ?? []) {
     if (!ev.endState) { ev.state = 'DONE'; ev.endState = 'CONFIRMED'; }
   }
-  const mwEvId = mainwechselEventIds[0];
+  const mwEvId = mainSwitchEventIds[0];
   const mwEv = p.slots[0].events.find((e) => e.eventId === mwEvId);
   mwEv.state = 'DONE';
   mwEv.endState = 'FAILED(REJECTED:UNKNOWN_TYPE)';
@@ -137,7 +137,7 @@ async function setupFailedMainwechsel(ws, { clock }) {
 test('handoff mainSwitch --dry and --dry --json validate without writes or HTTP', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
-    const { mainId, succId, childId, routes, stateDir, projFile, seat, slot8 } = await setupFailedMainwechsel(ws, { clock });
+    const { mainId, succId, childId, routes, stateDir, projFile, seat, slot8 } = await setupFailedMainSwitch(ws, { clock });
     const rawBefore = await fsp.readFile(projFile);
 
     // Valid --dry by name
@@ -179,7 +179,7 @@ test('handoff mainSwitch --dry and --dry --json validate without writes or HTTP'
     assert.equal(eM1.calls.length, 0);
     assert.equal(eM1.fsMutating.length, 0);
 
-    // mw.an !== seat.sessionId -> NO_MAIN_SWITCH (exit 7, 0 writes, 0 HTTP)
+    // mw.to !== seat.sessionId -> NO_MAIN_SWITCH (exit 7, 0 writes, 0 HTTP)
     const pMismatch = await readJson(projFile);
     pMismatch.slots[0].sessionId = uid(999);
     await writeJson(projFile, pMismatch);
@@ -223,7 +223,7 @@ test('handoff mainSwitch --dry and --dry --json validate without writes or HTTP'
 test(`handoff mainSwitch --json by slot8 on format ${FORMAT_VERSION}`, { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
-    const { mainId, succId, childId, handoffId, projectName, routes, stateDir, projFile, slot8 } = await setupFailedMainwechsel(ws, { clock });
+    const { mainId, succId, childId, handoffId, projectName, routes, stateDir, projFile, slot8 } = await setupFailedMainSwitch(ws, { clock });
     const fmtFile = path.join(stateDir, 'format.json');
 
     // Non-dry --json on current format sends 1st attempt and outputs JSON schema
@@ -246,7 +246,7 @@ test(`handoff mainSwitch --json by slot8 on format ${FORMAT_VERSION}`, { timeout
     assert.equal(headerOf(mwPosts[0].body.text).from, mainId);
     assert.equal(
       mwPosts[0].body.text.split('\n').slice(4).join('\n'),
-      mainwechselText({ projectName, handoffId, successorId: succId, mainHost: COMP_MAIN }),
+      mainSwitchText({ projectName, handoffId, successorId: succId, mainHost: COMP_MAIN }),
     );
   });
 });
@@ -254,7 +254,7 @@ test(`handoff mainSwitch --json by slot8 on format ${FORMAT_VERSION}`, { timeout
 test('handoff mainSwitch W0 lockMain rejects when main switches between pre-check and lock', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
-    const { succId, routes, stateDir, projFile, slot8 } = await setupFailedMainwechsel(ws, { clock });
+    const { succId, routes, stateDir, projFile, slot8 } = await setupFailedMainSwitch(ws, { clock });
     const thirdMainId = uid(777);
     const locksPath = path.join(stateDir, 'locks');
 

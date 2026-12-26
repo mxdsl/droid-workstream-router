@@ -79,7 +79,7 @@ async function deliverText(homeDir, workDir, targetId, text, { routes, clock, uu
   return { code, ...e };
 }
 
-async function setupRetriedMainwechsel(ws, { clock }) {
+async function setupRetriedMainSwitch(ws, { clock }) {
   const mainId = uid(1), succId = uid(2), childId = uid(3), handoffId = uid(501);
   const projectName = 'Project Alpha';
   const routes = makeSessionRoutes([
@@ -105,11 +105,11 @@ async function setupRetriedMainwechsel(ws, { clock }) {
   const projFile = path.join(projDir, (await fsp.readdir(projDir)).find((f) => f.endsWith('.json')));
   const proj = await readJson(projFile);
   const atIso = new Date(clock.t).toISOString();
-  const { mainwechselEventIds } = await switchByHand({
+  const { mainSwitchEventIds } = await switchByHand({
     stateDir: eStart.stateDir, projectId: proj.projectId, successorId: succId,
     handoffId, at: atIso, status: 'OPEN',
   });
-  const oldMwEvId = mainwechselEventIds[0];
+  const oldMwEvId = mainSwitchEventIds[0];
 
   // Mark takeover + WORK settled and fail the original MAIN_SWITCH so wsr handoff main-switch can run
   const p = await readJson(projFile);
@@ -126,7 +126,7 @@ async function setupRetriedMainwechsel(ws, { clock }) {
   p.slots[0].mainSwitch.reported = true;
   await writeJson(projFile, p);
 
-  // S runs wsr handoff main-switch Worker -> creates newMwEvId with stand=OPEN
+  // S runs wsr handoff main-switch Worker -> creates newMwEvId with status=OPEN
   clock.t += MIN;
   const eMw = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 200 });
   assertStateInTemp(ws.mainHome, ['handoff', 'main-switch', 'Worker'], eMw.deps);
@@ -136,7 +136,7 @@ async function setupRetriedMainwechsel(ws, { clock }) {
   const newMwEvId = headerOf(mwPost.body.text).eventId;
   assert.notEqual(newMwEvId, oldMwEvId);
 
-  // Late ACK arrives on the ORIGINAL MAIN_SWITCH (oldMwEvId) -> sets stand = CONFIRMED
+  // Late ACK arrives on the ORIGINAL MAIN_SWITCH (oldMwEvId) -> sets status = CONFIRMED
   clock.t += MIN;
   const lateAck = buildReply({ typ: 'ACK', ref: oldMwEvId, from: childId, target: succId });
   const rLateAck = await deliverText(ws.mainHome, ws.workDir, succId, lateAck, { routes, clock, uuidStart: 240 });
@@ -151,7 +151,7 @@ async function setupRetriedMainwechsel(ws, { clock }) {
 test('AR-01: late ACK on original MAIN_SWITCH after handoff mainSwitch stays CONFIRMED when new eventId expires, and answers are not blocked', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
-    const { succId, childId, newMwEvId, routes, projFile, proj } = await setupRetriedMainwechsel(ws, { clock });
+    const { succId, childId, newMwEvId, routes, projFile, proj } = await setupRetriedMainSwitch(ws, { clock });
 
     // Advance past 60 min deadline with no second ACK -> tick finalizes newMwEvId (UNVERIFIABLE)
     clock.t += 65 * MIN;
@@ -195,7 +195,7 @@ test('AR-01: late ACK on original MAIN_SWITCH after handoff mainSwitch stays CON
 test('AR-01: late NACK on new MAIN_SWITCH after late ACK on original MAIN_SWITCH does not overwrite CONFIRMED', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
-    const { mainId, succId, childId, newMwEvId, routes, projFile } = await setupRetriedMainwechsel(ws, { clock });
+    const { mainId, succId, childId, newMwEvId, routes, projFile } = await setupRetriedMainSwitch(ws, { clock });
 
     // A NACK arrives for the open newMwEvId via handleSlotReply
     clock.t += MIN;
@@ -214,7 +214,7 @@ test('AR-01: late NACK on new MAIN_SWITCH after late ACK on original MAIN_SWITCH
 test('AR-01: history entry (PROVEN_IN_HISTORY) on new MAIN_SWITCH after late ACK does not overwrite CONFIRMED', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
-    const { succId, childId, newMwEvId, newMwBody, routes, projFile, proj } = await setupRetriedMainwechsel(ws, { clock });
+    const { succId, childId, newMwEvId, newMwBody, routes, projFile, proj } = await setupRetriedMainSwitch(ws, { clock });
 
     const historyRoutes = {
       ...routes,
@@ -259,10 +259,10 @@ test('AR-01: history entry (PROVEN_IN_HISTORY) on new MAIN_SWITCH after late ACK
   });
 });
 
-test('AR-01: wsr handoff main-switch when stand === CONFIRMED rejects NO_MAIN_SWITCH (exit 7) and keeps CONFIRMED', { timeout: CASE_MS }, async () => {
+test('AR-01: wsr handoff main-switch when status === CONFIRMED rejects NO_MAIN_SWITCH (exit 7) and keeps CONFIRMED', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
-    const { succId, routes, projFile } = await setupRetriedMainwechsel(ws, { clock });
+    const { succId, routes, projFile } = await setupRetriedMainSwitch(ws, { clock });
     const rawBefore = await fsp.readFile(projFile);
 
     const eRetry = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 600 });

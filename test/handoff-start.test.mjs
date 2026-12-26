@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { FORMAT_VERSION, STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { buildMessage, buildReply, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import { OS_LOCK } from './helpers/platform.mjs';
 import { reuseSetup } from './helpers/reuse-setup.mjs';
 import { assertStateInTemp, normPath } from '../test-helpers/state-paths.mjs';
@@ -259,24 +259,24 @@ test('handoff S2a: start sends 1 GET and 1 POST HANDOFF without record content, 
     await writeJson(projFile, projPre);
 
     const preEvents = projPre.slots[0].events;
-    const expectedVorStart = preEvents.map((e) => e.eventId).sort();
-    const expectedOffenBeiStart = preEvents
+    const expectedBeforeStart = preEvents.map((e) => e.eventId).sort();
+    const expectedOpenAtStart = preEvents
       .filter((e) => (e.typ === 'WORK' || e.typ === 'ANSWER') && !e.endState)
       .map((e) => e.eventId)
       .sort();
-    assert.equal(expectedOffenBeiStart.length, 2, 'must have open WORK and open ANSWER');
-    assert.equal(expectedVorStart.length, 4, 'must have confirmed ASSIGN, confirmed WORK, open ANSWER, open WORK');
+    assert.equal(expectedOpenAtStart.length, 2, 'must have open WORK and open ANSWER');
+    assert.equal(expectedBeforeStart.length, 4, 'must have confirmed ASSIGN, confirmed WORK, open ANSWER, open WORK');
 
     const rec = makeValidRecord({
-      task: 'SENTINEL_AUFTRAG_ALPHA',
-      status: 'SENTINEL_STAND_BETA\nLINE_TWO',
+      task: 'SENTINEL_TASK_ALPHA',
+      status: 'SENTINEL_STATUS_BETA\nLINE_TWO',
       work_state_ref: 'SENTINEL_WORKREF_GAMMA',
       evidence_ref: 'SENTINEL_PROOF_DELTA',
       next_step: 'SENTINEL_NEXT_EPSILON',
     });
     const recFile = await writeRecordFile(ws.workDir, 'handoff.json', rec);
 
-    const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
     const eH = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 400 });
     const argv = ['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw];
     assertStateInTemp(ws.mainHome, argv, eH.deps);
@@ -299,15 +299,15 @@ test('handoff S2a: start sends 1 GET and 1 POST HANDOFF without record content, 
     assert.equal(hdr.target, toId);
     assert.equal(hdr.roleId, seat.roleId);
 
-    // Text is exactly one line with projekt, mainHost, bis, handoff, nr — and zero record content (M-record-in-offer)
+    // Text is exactly one line with project, mainHost, until, handoff, seq — and zero record content (M-record-in-offer)
     assert.equal(text.includes('\n'), false, `HANDOFF text must be one line, got: ${JSON.stringify(text)}`);
     const lineMatch = /^project=(.+?)\s+mainHost=(\S+)\s+until=(\S+)\s+handoff=(\S+)\s+seq=(\d+)$/.exec(text);
     assert.ok(lineMatch, `HANDOFF text did not match expected format: ${text}`);
-    const [, pName, mHost, bisStr, handoffId, nrStr] = lineMatch;
+    const [, pName, mHost, untilStr, handoffId, seqStr] = lineMatch;
     assert.equal(pName, proj.name);
     assert.equal(mHost, COMP_MAIN);
-    assert.equal(Date.parse(bisStr), clock.t + 50 * MIN, `bis must be now + 50 min, got ${bisStr}`);
-    assert.equal(nrStr, '1');
+    assert.equal(Date.parse(untilStr), clock.t + 50 * MIN, `until must be now + 50 min, got ${untilStr}`);
+    assert.equal(seqStr, '1');
     for (const sentinel of Object.values(rec)) {
       for (const piece of sentinel.split('\n')) {
         assert.equal(postText.includes(piece), false, `HANDOFF must not contain record content "${piece}"`);
@@ -331,13 +331,13 @@ test('handoff S2a: start sends 1 GET and 1 POST HANDOFF without record content, 
     assert.equal(h.from, childId);
     assert.equal(h.to, toId);
     assert.equal(h.toHost, COMP_SUCC);
-    assert.equal(h.until, bisStr);
+    assert.equal(h.until, untilStr);
     assert.equal(h.state, 'OFFER');
     assert.equal(h.reason ?? null, null);
     assert.equal(h.switchedAt ?? null, null);
     assert.equal(typeof h.createdAt, 'string');
-    assert.deepEqual([...h.openAtStart].sort(), expectedOffenBeiStart);
-    assert.deepEqual([...h.beforeStart].sort(), expectedVorStart);
+    assert.deepEqual([...h.openAtStart].sort(), expectedOpenAtStart);
+    assert.deepEqual([...h.beforeStart].sort(), expectedBeforeStart);
     assert.equal(h.record.handoff_id, handoffId);
     assert.equal(h.record.seq, 1);
     assert.equal(h.record.project, proj.projectId);
@@ -405,7 +405,7 @@ test('handoff S2b: max-size D1 record with JSON escapes and 55 long multibyte qu
     await writeJson(projFile, pData);
 
     const maxRecFile = await writeRecordFile(ws.workDir, 'max-rec.json', maxRec);
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 800 });
     assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', toId, '--file', maxRecFile, '--passcode', kw], eStart.deps);
     const startCode = await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', maxRecFile, '--passcode', kw], eStart.deps);
@@ -435,10 +435,10 @@ test('handoff S2b: max-size D1 record with JSON escapes and 55 long multibyte qu
     const sentRec = JSON.parse(dLines[2]);
     assert.equal(Array.isArray(sentRec.open_questions), true);
     for (const q of sentRec.open_questions) {
-      assert.equal(Buffer.byteLength(q.excerpt, 'utf8') <= 300, true, `anfang exceeded 300 bytes: ${Buffer.byteLength(q.excerpt, 'utf8')}`);
+      assert.equal(Buffer.byteLength(q.excerpt, 'utf8') <= 300, true, `excerpt exceeded 300 bytes: ${Buffer.byteLength(q.excerpt, 'utf8')}`);
       if (expectEllipsis) assert.equal(q.excerpt.endsWith('…'), true, `truncated question must end with ellipsis: ${q.excerpt}`);
-      assert.equal(q.excerpt.includes('\ufffd'), false, 'anfang must not contain replacement char U+FFFD');
-      assert.equal(/\p{Cs}/u.test(q.excerpt), false, 'anfang must not split surrogate pair');
+      assert.equal(q.excerpt.includes('\ufffd'), false, 'excerpt must not contain replacement char U+FFFD');
+      assert.equal(/\p{Cs}/u.test(q.excerpt), false, 'excerpt must not split surrogate pair');
     }
     assert.equal(sentRec.open_questions.some((q) => q.question === uid(690) || q.question === uid(692)), false);
     return { dText, dTextBytes, sentRec, openQuestionEventIds };
@@ -459,10 +459,10 @@ test('handoff S2b: max-size D1 record with JSON escapes and 55 long multibyte qu
   // b) 48000-byte cap: JSON-escape-heavy bodies with emoji run at the 300-byte boundary exceed 48000 bytes with 50 entries
   await withTempWorkspace(async (ws) => {
     // 4B tag + 280B ('"\\' * 140) + 12B (3 * '🚀') + 3B ('…') = 299B; cut falls inside the emoji run
-    const sampleAnfang = `Q01:${'"\\'.repeat(140)}${'🚀'.repeat(3)}…`;
-    assert.equal(Buffer.byteLength(sampleAnfang, 'utf8'), 299);
+    const sampleExcerpt = `Q01:${'"\\'.repeat(140)}${'🚀'.repeat(3)}…`;
+    assert.equal(Buffer.byteLength(sampleExcerpt, 'utf8'), 299);
     const d1JsonBytes = Buffer.byteLength(JSON.stringify(maxRec), 'utf8');
-    const oneEntryBytes = Buffer.byteLength(JSON.stringify({ question: uid(601), excerpt: sampleAnfang }), 'utf8');
+    const oneEntryBytes = Buffer.byteLength(JSON.stringify({ question: uid(601), excerpt: sampleExcerpt }), 'utf8');
     const projected50Bytes = d1JsonBytes + 50 * (oneEntryBytes + 1);
     assert.equal(
       projected50Bytes > 48000,
@@ -565,24 +565,24 @@ test('handoff S3a: D1 invalid files and keys exit 2 with invalid handoff record,
         Buffer.from('{"task":"ok', 'utf8'), Buffer.from([0xff, 0xfe]),
         Buffer.from('","status":"s","work_state_ref":"a","evidence_ref":"n","next_step":"x"}', 'utf8'),
       ]), null],
-      ['missing auftrag', (() => { const r = makeValidRecord(); delete r.task; return r; })(), 'task'],
+      ['missing task', (() => { const r = makeValidRecord(); delete r.task; return r; })(), 'task'],
       ['unknown extra key', makeValidRecord({ extra_field: 'nope' }), 'extra_field'],
-      ['non-string stand', makeValidRecord({ status: 42 }), 'status'],
-      ['empty after trim auftrag', makeValidRecord({ task: '   ' }), 'task'],
-      ['empty after trim stand', makeValidRecord({ status: ' \n ' }), 'status'],
-      ['auftrag > 1000 ASCII bytes', makeValidRecord({ task: 'a'.repeat(1001) }), 'task'],
-      ['stand > 8000 ASCII bytes', makeValidRecord({ status: 's'.repeat(8001) }), 'status'],
-      ['auftrag > 1000 UTF-8 bytes multibyte (M-size-chars)', makeValidRecord({ task: 'ä'.repeat(501) }), 'task'],
-      ['stand > 8000 UTF-8 bytes multibyte (M-size-chars)', makeValidRecord({ status: 'ä'.repeat(4001) }), 'status'],
-      ['NUL control char in auftrag', makeValidRecord({ task: 'bad\u0000val' }), 'task'],
-      ['newline forbidden in auftrag', makeValidRecord({ task: 'line1\nline2' }), 'task'],
-      ['tab forbidden in stand', makeValidRecord({ status: 'bad\tval' }), 'status'],
-      ['CR forbidden in stand', makeValidRecord({ status: 'bad\rval' }), 'status'],
+      ['non-string status', makeValidRecord({ status: 42 }), 'status'],
+      ['empty after trim task', makeValidRecord({ task: '   ' }), 'task'],
+      ['empty after trim status', makeValidRecord({ status: ' \n ' }), 'status'],
+      ['task > 1000 ASCII bytes', makeValidRecord({ task: 'a'.repeat(1001) }), 'task'],
+      ['status > 8000 ASCII bytes', makeValidRecord({ status: 's'.repeat(8001) }), 'status'],
+      ['task > 1000 UTF-8 bytes multibyte (M-size-chars)', makeValidRecord({ task: 'ä'.repeat(501) }), 'task'],
+      ['status > 8000 UTF-8 bytes multibyte (M-size-chars)', makeValidRecord({ status: 'ä'.repeat(4001) }), 'status'],
+      ['NUL control char in task', makeValidRecord({ task: 'bad\u0000val' }), 'task'],
+      ['newline forbidden in task', makeValidRecord({ task: 'line1\nline2' }), 'task'],
+      ['tab forbidden in status', makeValidRecord({ status: 'bad\tval' }), 'status'],
+      ['CR forbidden in status', makeValidRecord({ status: 'bad\rval' }), 'status'],
       ['DEL U+007F in evidence_ref', makeValidRecord({ evidence_ref: 'bad\u007fval' }), 'evidence_ref'],
       ['C1 control U+0085 in work_state_ref', makeValidRecord({ work_state_ref: 'bad\u0085val' }), 'work_state_ref'],
       ['U+2028 in next_step', makeValidRecord({ next_step: 'bad\u2028val' }), 'next_step'],
-      ['U+2029 in stand', makeValidRecord({ status: 'bad\u2029val' }), 'status'],
-      ['lone surrogate in auftrag', '{"task":"bad\\ud800val","status":"ok","work_state_ref":"a","evidence_ref":"n","next_step":"x"}', 'task'],
+      ['U+2029 in status', makeValidRecord({ status: 'bad\u2029val' }), 'status'],
+      ['lone surrogate in task', '{"task":"bad\\ud800val","status":"ok","work_state_ref":"a","evidence_ref":"n","next_step":"x"}', 'task'],
     ];
 
     for (let i = 0; i < cases.length; i += 1) {
@@ -604,7 +604,7 @@ test('handoff S3a: D1 invalid files and keys exit 2 with invalid handoff record,
   });
 });
 
-test('handoff S3b: D1 exact UTF-8 multibyte limits and newline in stand are accepted', { timeout: CASE_MS }, async () => {
+test('handoff S3b: D1 exact UTF-8 multibyte limits and newline in status are accepted', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const { routes, seat, mainId, toId, clock } = await setupActiveProject(ws);
     const exact1000 = 'ä'.repeat(500);
@@ -620,7 +620,7 @@ test('handoff S3b: D1 exact UTF-8 multibyte limits and newline in stand are acce
       evidence_ref: exact1000,
       next_step: exact1000b,
     });
-    const kw = await writeAnfrage({ stateDir: pathMod(process.platform).join(ws.mainHome, STATE_DIR_NAME), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: pathMod(process.platform).join(ws.mainHome, STATE_DIR_NAME), seat: seat.roleId });
     const e = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 600 });
     assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], e.deps);
     const code = await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], e.deps);
@@ -630,14 +630,14 @@ test('handoff S3b: D1 exact UTF-8 multibyte limits and newline in stand are acce
   });
 });
 
-test('handoff S3c: H1 precondition rejections before lock (NO_PROJECT, CLOSING, INVALID_STATE, HANDOFF_OPEN, --replace open, OCCUPIED incl. vorgaenger, UNKNOWN_HOST)', { timeout: CASE_MS }, async () => {
+test('handoff S3c: H1 precondition rejections before lock (NO_PROJECT, CLOSING, INVALID_STATE, HANDOFF_OPEN, --replace open, OCCUPIED incl. predecessors, UNKNOWN_HOST)', { timeout: CASE_MS }, async () => {
   const rec = makeValidRecord();
 
   // 1) NO_PROJECT (not main)
   await withTempWorkspace(async (ws) => {
     const { routes, mainStateDir, projFile, seat, toId, clock } = await setupActiveProject(ws);
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', rec);
-    const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
     const rawBefore = await fsp.readFile(projFile);
     const hashBefore = await hashStateDir(mainStateDir);
     const e = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: uid(99) }, clock });
@@ -656,7 +656,7 @@ test('handoff S3c: H1 precondition rejections before lock (NO_PROJECT, CLOSING, 
     const p = await readJson(projFile);
     p.closing = { reason: 'MAIN_ARCHIVED', mainSessionId: mainId, at: new Date(clock.t).toISOString() };
     await writeJson(projFile, p);
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const rawBefore = await fsp.readFile(projFile);
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', rec);
     const e = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
@@ -673,7 +673,7 @@ test('handoff S3c: H1 precondition rejections before lock (NO_PROJECT, CLOSING, 
     const { routes, projFile, seat, mainId, toId, clock } = await setupActiveProject(ws);
     const eRel = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assert.equal(await runCli(['team', 'release', seat.name], eRel.deps), EXIT.OK, JSON.stringify(eRel.err));
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const rawBefore = await fsp.readFile(projFile);
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', rec);
     const e = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
@@ -685,30 +685,30 @@ test('handoff S3c: H1 precondition rejections before lock (NO_PROJECT, CLOSING, 
     assert.deepEqual(await fsp.readFile(projFile), rawBefore);
   });
 
-  // 4) HANDOFF_OPEN & --replace blocked while HANDOFF or HANDOFF_DATA is open (M-ersetzen-open)
+  // 4) HANDOFF_OPEN & --replace blocked while HANDOFF or HANDOFF_DATA is open (M-replace-open)
   await withTempWorkspace(async (ws) => {
     const { routes, projFile, seat, mainId, toId, to2Id, clock } = await setupActiveProject(ws);
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', rec);
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e1 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], e1.deps);
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], e1.deps), e1.err);
     const offer1 = extractBodyText(e1.posts()[0].body.text);
-    const rawAngebot = await fsp.readFile(projFile);
+    const rawOffer = await fsp.readFile(projFile);
 
     // Without --replace -> HANDOFF_OPEN
     const e2 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
     assert.equal(await runCli(['handoff', 'start', seat.name, '--to', to2Id, '--file', recFile, '--passcode', kw], e2.deps), EXIT.REJECTED);
     assert.match(e2.err.join('\n'), /^HANDOFF_OPEN:/m);
     assert.equal(e2.calls.length, 0);
-    assert.deepEqual(await fsp.readFile(projFile), rawAngebot);
+    assert.deepEqual(await fsp.readFile(projFile), rawOffer);
 
     // With --replace while HANDOFF still open -> HANDOFF_OPEN
     const e3 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
     assert.equal(await runCli(['handoff', 'start', seat.name, '--to', to2Id, '--file', recFile, '--replace', '--passcode', kw], e3.deps), EXIT.REJECTED);
     assert.match(e3.err.join('\n'), /^HANDOFF_OPEN:/m);
     assert.equal(e3.calls.length, 0);
-    assert.deepEqual(await fsp.readFile(projFile), rawAngebot);
+    assert.deepEqual(await fsp.readFile(projFile), rawOffer);
 
     // Move to RECORD with open HANDOFF_DATA -> --replace still blocked
     await deliverText(
@@ -716,12 +716,12 @@ test('handoff S3c: H1 precondition rejections before lock (NO_PROJECT, CLOSING, 
       buildReply({ typ: 'ACK', ref: offer1.hdr.eventId, from: toId, target: mainId }),
       { routes, clock, uuidStart: 520 },
     );
-    const rawDatensatz = await fsp.readFile(projFile);
+    const rawRecord = await fsp.readFile(projFile);
     const e4 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
     assert.equal(await runCli(['handoff', 'start', seat.name, '--to', to2Id, '--file', recFile, '--replace', '--passcode', kw], e4.deps), EXIT.REJECTED);
     assert.match(e4.err.join('\n'), /^HANDOFF_OPEN:/m);
     assert.equal(e4.calls.length, 0);
-    assert.deepEqual(await fsp.readFile(projFile), rawDatensatz);
+    assert.deepEqual(await fsp.readFile(projFile), rawRecord);
   });
 
   // 5) OCCUPIED: main, current holder, occupied in another project; and UNKNOWN_HOST (M-get-early)
@@ -741,7 +741,7 @@ test('handoff S3c: H1 precondition rejections before lock (NO_PROJECT, CLOSING, 
       stateHost: COMP_MAIN, stateDirId: (await readJson(path.join(mainStateDir, 'format.json'))).stateDirId,
       main: { roleId: uid(556), sessionId: occupiedId }, slots: [], questions: [], ledger: {},
     });
-    const kw = await writeAnfrage({ stateDir: mainStateDir, projectId: path.basename(projFile, '.json'), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: mainStateDir, projectId: path.basename(projFile, '.json'), seat: seat.roleId });
     const rawBefore = await fsp.readFile(projFile);
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', rec);
 
@@ -770,7 +770,7 @@ test('handoff S3c: H1 precondition rejections before lock (NO_PROJECT, CLOSING, 
   await withTempWorkspace(async (ws) => {
     const { routes, projFile, seat, mainId, childId, toId, clock } = await setupActiveProject(ws);
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', rec);
-    const kw1 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw1 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 600 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw1], eStart.deps), eStart.err);
     const offerPost = eStart.posts()[0].body.text;
@@ -793,7 +793,7 @@ test('handoff S3c: H1 precondition rejections before lock (NO_PROJECT, CLOSING, 
     const switchedProj = await readJson(projFile);
     assert.equal(switchedProj.slots[0].sessionId, toId);
     assert.deepEqual(switchedProj.slots[0].predecessors, [childId]);
-    const kw2 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw2 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const rawBefore = await fsp.readFile(projFile);
 
     // Attempt handoff back to predecessor childId -> OCCUPIED, 0 GET, 0 POST
@@ -864,7 +864,7 @@ test('handoff S3d: H1 re-checks under the project lock via breakpoint reject sta
       let fired = false;
       let rawAfterMutate = null;
 
-      const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+      const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
       const e = makeEnv(ws.mainHome, {
         routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 700,
         fsOverrides: {
@@ -890,16 +890,16 @@ test('handoff S3d: H1 re-checks under the project lock via breakpoint reject sta
   }
 });
 
-test('handoff S3e: R3-01(k) due handoff exists and D1 is invalid -> exit 2, project file byte-identical, zero HTTP (M-frist-first)', { timeout: CASE_MS }, async () => {
+test('handoff S3e: R3-01(k) due handoff exists and D1 is invalid -> exit 2, project file byte-identical, zero HTTP (M-deadline-first)', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const { routes, projFile, seat, mainId, toId, to2Id } = await setupActiveProject(ws, { clock });
     const validRec = await writeRecordFile(ws.workDir, 'valid.json', makeValidRecord());
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e1 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', validRec, '--passcode', kw], e1.deps), e1.err);
 
-    // Advance past bis (50 min) while HANDOFF is still open
+    // Advance past until (50 min) while HANDOFF is still open
     clock.t = T0 + 55 * MIN;
     const rawBefore = await fsp.readFile(projFile);
     const badRec = await writeRecordFile(ws.workDir, 'bad.json', makeValidRecord({ task: '   ' }));
@@ -920,14 +920,14 @@ test('handoff S3f: R3-01(l) due handoff exists, D1 valid, rejected later (OCCUPI
     const clock = { t: T0 };
     const { routes, projFile, seat, mainId, toId } = await setupActiveProject(ws, { clock });
     const validRec = await writeRecordFile(ws.workDir, 'valid.json', makeValidRecord());
-    const kw1 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw1 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e1 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', validRec, '--passcode', kw1], e1.deps), e1.err);
     const offerEvId = extractBodyText(e1.posts()[0].body.text).hdr.eventId;
 
-    // Advance past bis (50 min) while HANDOFF is still open
+    // Advance past until (50 min) while HANDOFF is still open
     clock.t = T0 + 55 * MIN;
-    const kw2 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw2 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e2 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 520 });
     const argv = ['handoff', 'start', seat.name, '--to', mainId, '--file', validRec, '--passcode', kw2];
     assertStateInTemp(ws.mainHome, argv, e2.deps);
@@ -950,7 +950,7 @@ test('handoff S3f: R3-01(l) due handoff exists, D1 valid, rejected later (OCCUPI
 // S8: Double start (H1, H2, N1)
 // ===========================================================================
 
-test('handoff S8a: second start -> HANDOFF_OPEN; --replace after handoff events end sets first DISCARDED(REPLACED) with nr 2 despite open WORK; late HANDOFF_OK of first -> NACK HANDOFF_DISCARDED without switch', { timeout: CASE_MS }, async () => {
+test('handoff S8a: second start -> HANDOFF_OPEN; --replace after handoff events end sets first DISCARDED(REPLACED) with seq 2 despite open WORK; late HANDOFF_OK of first -> NACK HANDOFF_DISCARDED without switch', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     // Keep initial WORK open (confirmWork: false) to prove other open seat events do not block --replace
@@ -958,13 +958,13 @@ test('handoff S8a: second start -> HANDOFF_OPEN; --replace after handoff events 
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', makeValidRecord());
 
     // Start handoff #1 to toId
-    const kw1 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw1 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e1 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw1], e1.deps), e1.err);
     const offer1Post = e1.posts()[0].body.text;
 
     // Second start without --replace -> HANDOFF_OPEN
-    const kw2 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw2 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eDup = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock });
     assert.equal(await runCli(['handoff', 'start', seat.name, '--to', to2Id, '--file', recFile, '--passcode', kw2], eDup.deps), EXIT.REJECTED);
     assert.match(eDup.err.join('\n'), /^HANDOFF_OPEN:/m);
@@ -986,7 +986,7 @@ test('handoff S8a: second start -> HANDOFF_OPEN; --replace after handoff events 
     // Now --replace succeeds even though the seat still has an open WORK event
     const pBeforeReplace = await readJson(projFile);
     assert.equal(pBeforeReplace.slots[0].events.some((ev) => ev.typ === 'WORK' && !ev.endState), true);
-    const kw3 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw3 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e2 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 560 });
     assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', to2Id, '--file', recFile, '--replace', '--passcode', kw3], e2.deps);
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', to2Id, '--file', recFile, '--replace', '--passcode', kw3], e2.deps), e2.err);
@@ -1021,14 +1021,14 @@ test('handoff S8a: second start -> HANDOFF_OPEN; --replace after handoff events 
   });
 });
 
-test('handoff S8b: same target session — late offer nr 1 after nr 2 gets NACK STALE, nr 2 stays confirmable and switches', { timeout: CASE_MS }, async () => {
+test('handoff S8b: same target session — late offer seq 1 after seq 2 gets NACK STALE, seq 2 stays confirmable and switches', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const { routes, projFile, proj, seat, mainId, toId } = await setupActiveProject(ws, { clock });
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', makeValidRecord());
 
-    // 1) Handoff #1 (nr 1) to toId -> drive to RECORD ACK so both events end
-    const kw1 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    // 1) Handoff #1 (seq 1) to toId -> drive to RECORD ACK so both events end
+    const kw1 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e1 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw1], e1.deps), e1.err);
     const offer1Post = e1.posts()[0].body.text;
@@ -1040,8 +1040,8 @@ test('handoff S8b: same target session — late offer nr 1 after nr 2 gets NACK 
     await deliverText(ws.mainHome, ws.workDir, mainId, rS2.posts()[0].body.text, { routes, clock, uuidStart: 540 });
     const h1 = (await readJson(projFile)).handoffs[0];
 
-    // 2) Replace with handoff #2 (nr 2) to the SAME target toId
-    const kw2 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    // 2) Replace with handoff #2 (seq 2) to the SAME target toId
+    const kw2 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e2 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 560 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--replace', '--passcode', kw2], e2.deps), e2.err);
     const offer2Post = e2.posts()[0].body.text;
@@ -1094,7 +1094,7 @@ test('handoff S11a: NACK UNKNOWN_TYPE sets DISCARDED(UNKNOWN_TYPE) with exact hi
     const clock = { t: T0 };
     const { routes, projFile, seat, mainId, toId } = await setupActiveProject(ws, { clock });
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', makeValidRecord());
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err);
     const offerEvId = extractBodyText(eStart.posts()[0].body.text).hdr.eventId;
@@ -1123,7 +1123,7 @@ test('handoff S11a: NACK UNKNOWN_TYPE sets DISCARDED(UNKNOWN_TYPE) with exact hi
     const clock = { t: T0 };
     const { routes, projFile, seat, mainId, toId } = await setupActiveProject(ws, { clock });
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', makeValidRecord());
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err);
     const offerEvId = extractBodyText(eStart.posts()[0].body.text).hdr.eventId;
@@ -1141,7 +1141,7 @@ test('handoff S11a: NACK UNKNOWN_TYPE sets DISCARDED(UNKNOWN_TYPE) with exact hi
     const clock = { t: T0 };
     const { routes, projFile, seat, mainId, toId } = await setupActiveProject(ws, { clock });
     const recFile = await writeRecordFile(ws.workDir, 'rec.json', makeValidRecord());
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err);
     const offerEvId = extractBodyText(eStart.posts()[0].body.text).hdr.eventId;
@@ -1170,7 +1170,7 @@ test('handoff S11a: NACK UNKNOWN_TYPE sets DISCARDED(UNKNOWN_TYPE) with exact hi
   });
 });
 
-test('handoff S11b: FAILED(TARGET_GONE) sets DISCARDED(DELIVERY) with 0 new POST; PROVEN_IN_HISTORY and UNVERIFIABLE keep phase and late ACK before bis sends HANDOFF_DATA (M-zustellung-any)', { timeout: CASE_MS }, async () => {
+test('handoff S11b: FAILED(TARGET_GONE) sets DISCARDED(DELIVERY) with 0 new POST; PROVEN_IN_HISTORY and UNVERIFIABLE keep phase and late ACK before until sends HANDOFF_DATA (M-delivery-any)', { timeout: CASE_MS }, async () => {
   // 1) 3x HTTP 404 on HANDOFF -> FAILED(TARGET_GONE) -> DISCARDED(DELIVERY), 0 POST on late ACK
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
@@ -1181,12 +1181,12 @@ test('handoff S11b: FAILED(TARGET_GONE) sets DISCARDED(DELIVERY) with 0 new POST
       [`POST ${msgsPath(toId)}`]: { status: 404, json: { error: 'gone' } },
       'POST /api/v0/droid/execute': { status: 404, json: { error: 'gone' } },
     };
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart = makeEnv(ws.mainHome, { routes: routes404, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err);
     const offerEvId = (await readJson(projFile)).slots[0].events.find((ev) => ev.typ === 'HANDOFF').eventId;
 
-    // Retries 2 and 3 before bis (T0 + 50 min)
+    // Retries 2 and 3 before until (T0 + 50 min)
     clock.t = T0 + 11 * MIN;
     await runCli(['tick'], makeEnv(ws.mainHome, { routes: routes404, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 510 }).deps);
     clock.t = T0 + 22 * MIN;
@@ -1198,7 +1198,7 @@ test('handoff S11b: FAILED(TARGET_GONE) sets DISCARDED(DELIVERY) with 0 new POST
     assert.equal(pAfter.handoffs[0].state, 'DISCARDED');
     assert.equal(pAfter.handoffs[0].reason, 'DELIVERY');
 
-    // Late ACK before bis -> 0 new POST, stays DISCARDED(DELIVERY)
+    // Late ACK before until -> 0 new POST, stays DISCARDED(DELIVERY)
     const rLate = await deliverText(
       ws.mainHome, ws.workDir, mainId,
       buildReply({ typ: 'ACK', ref: offerEvId, from: toId, target: mainId }),
@@ -1208,19 +1208,19 @@ test('handoff S11b: FAILED(TARGET_GONE) sets DISCARDED(DELIVERY) with 0 new POST
     assert.equal((await readJson(projFile)).handoffs[0].state, 'DISCARDED');
   });
 
-  // 2) PROVEN_IN_HISTORY and UNVERIFIABLE keep OFFER, late ACK before bis sends HANDOFF_DATA (M-zustellung-any)
+  // 2) PROVEN_IN_HISTORY and UNVERIFIABLE keep OFFER, late ACK before until sends HANDOFF_DATA (M-delivery-any)
   for (const historyFound of [true, false]) {
     await withTempWorkspace(async (ws) => {
       const clock = { t: T0 };
       const { routes, projFile, seat, mainId, toId } = await setupActiveProject(ws, { clock });
       const recFile = await writeRecordFile(ws.workDir, 'rec.json', makeValidRecord());
-      const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+      const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
       const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
       assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err);
       const offerPost = eStart.posts()[0].body.text;
       const offerHdr = extractBodyText(offerPost).hdr;
 
-      // Shorten event deadlineAt before bis so history check triggers at T0 + 25 min (still < bis = T0 + 50 min)
+      // Shorten event deadlineAt before until so history check triggers at T0 + 25 min (still < until = T0 + 50 min)
       const pMod = await readJson(projFile);
       const offerEv = pMod.slots[0].events.find((ev) => ev.eventId === offerHdr.eventId);
       offerEv.deadlineAt = new Date(T0 + 20 * MIN).toISOString();
@@ -1244,10 +1244,10 @@ test('handoff S11b: FAILED(TARGET_GONE) sets DISCARDED(DELIVERY) with 0 new POST
       assert.equal(
         pMid.handoffs[0].state,
         'OFFER',
-        `historyFound=${historyFound}: ${midEv.endState} must NOT discard handoff as DELIVERY (M-zustellung-any)`,
+        `historyFound=${historyFound}: ${midEv.endState} must NOT discard handoff as DELIVERY (M-delivery-any)`,
       );
 
-      // Late ACK before bis (T0 + 30 min < T0 + 50 min) -> transitions to RECORD and sends HANDOFF_DATA
+      // Late ACK before until (T0 + 30 min < T0 + 50 min) -> transitions to RECORD and sends HANDOFF_DATA
       clock.t = T0 + 30 * MIN;
       const rLateAck = await deliverText(
         ws.mainHome, ws.workDir, mainId,
@@ -1255,7 +1255,7 @@ test('handoff S11b: FAILED(TARGET_GONE) sets DISCARDED(DELIVERY) with 0 new POST
         { routes, clock, uuidStart: 530 },
       );
       const dataPosts = rLateAck.posts().filter((p) => p.path === msgsPath(toId));
-      assert.equal(dataPosts.length, 1, `historyFound=${historyFound}: late ACK before bis must send HANDOFF_DATA`);
+      assert.equal(dataPosts.length, 1, `historyFound=${historyFound}: late ACK before until must send HANDOFF_DATA`);
       assert.equal(extractBodyText(dataPosts[0].body.text).hdr.typ, 'HANDOFF_DATA');
       assert.equal((await readJson(projFile)).handoffs[0].state, 'RECORD');
     });
@@ -1297,7 +1297,7 @@ test('handoff S16a: FACTORY_API_KEY and fk-token in record and question text are
 
     const allPosts = [];
     const envWithKey = { FACTORY_API_KEY: apiKey, FACTORY_SESSION_ID: mainId };
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart = makeEnv(ws.mainHome, { routes, env: envWithKey, clock, uuidStart: 600 });
     assertStartOk(await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err);
     allPosts.push(...eStart.posts());
@@ -1378,7 +1378,7 @@ test('handoff S16b: D1 size check runs AFTER redaction in both directions (long 
     assert.equal(Buffer.byteLength(`${'a'.repeat(950)} [REDACTED]`, 'utf8') <= 1000, true);
     const recFile = await writeRecordFile(ws.workDir, 'shrink.json', makeValidRecord({ task: rawVal }));
 
-    const kw = await writeAnfrage({ stateDir: pathMod(process.platform).join(ws.mainHome, STATE_DIR_NAME), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: pathMod(process.platform).join(ws.mainHome, STATE_DIR_NAME), seat: seat.roleId });
     const e = makeEnv(ws.mainHome, { routes, env: { FACTORY_API_KEY: longKey, FACTORY_SESSION_ID: mainId }, clock, uuidStart: 600 });
     assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], e.deps);
     const code = await runCli(['handoff', 'start', seat.name, '--to', toId, '--file', recFile, '--passcode', kw], e.deps);

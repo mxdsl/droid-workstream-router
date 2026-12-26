@@ -219,7 +219,7 @@ function makeValidRecord() {
   };
 }
 
-function parseKennwortFromOut(outLines) {
+function parsePasscodeFromOut(outLines) {
   const m = outLines.join('\n').match(/\bpasscode=(handoff-[0-9a-f]{8}-[0-9a-f]{8})\b/i);
   assert.ok(m, `expected passcode= in stdout, got: ${JSON.stringify(outLines)}`);
   return m[1];
@@ -285,7 +285,7 @@ async function setupSwitchedHandoff(ws, {
     assertStateInTemp(ws.root, ['handoff', 'ask', seat.name], eAsk.deps);
     const codeAsk = await runCli(['handoff', 'ask', seat.name], eAsk.deps);
     assert.equal(codeAsk, EXIT.PENDING, `handoff ask failed (${codeAsk}): ${JSON.stringify(eAsk.err)}`);
-    const kw = parseKennwortFromOut(eAsk.out);
+    const kw = parsePasscodeFromOut(eAsk.out);
 
     const recFile = path.join(ws.workDir, 'rec.json');
     await writeJson(recFile, makeValidRecord());
@@ -440,13 +440,13 @@ test('child handoff S7c: from in home list (on page 2) -> OPEN, after first chec
     assert.equal(h1.archive?.status, 'OPEN');
     assert.equal(h1.archive?.since, new Date(T0 + 11 * MIN).toISOString());
 
-    // +58 min after seit -> still OPEN
+    // +58 min after since -> still OPEN
     clock.t = T0 + 69 * MIN;
     const eT2 = makeEnv(ws.mainHome, { routes: routesPage2, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 430 });
     assert.equal(await runCli(['tick'], eT2.deps), EXIT.OK);
     assert.equal((await readJson(projFile)).handoffs[0].archive?.status, 'OPEN');
 
-    // +68 min after seit (>= 60 min after first check and >= 10 min after previous check) -> NOT_ARCHIVED
+    // +68 min after since (>= 60 min after first check and >= 10 min after previous check) -> NOT_ARCHIVED
     clock.t = T0 + 79 * MIN;
     const eT3 = makeEnv(ws.mainHome, { routes: routesPage2, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 440 });
     assert.equal(await runCli(['tick'], eT3.deps), EXIT.OK);
@@ -541,14 +541,14 @@ test('child handoff S7e: unclear home list (500, overBudget, hasMore without cur
       clock.t = T0 + 11 * MIN;
       const eT1 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 420, extraDeps: mode.extraDeps() });
       assert.equal(await runCli(['tick'], eT1.deps), EXIT.OK, `${label} tick 1`);
-      const stand1 = (await readJson(projFile)).handoffs[0].archive?.status;
-      assert.equal(stand1, 'OPEN', `${label}: must be OPEN on first unclear check, got ${stand1}`);
+      const status1 = (await readJson(projFile)).handoffs[0].archive?.status;
+      assert.equal(status1, 'OPEN', `${label}: must be OPEN on first unclear check, got ${status1}`);
 
       clock.t = T0 + 72 * MIN;
       const eT2 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 440, extraDeps: mode.extraDeps() });
       assert.equal(await runCli(['tick'], eT2.deps), EXIT.OK, `${label} tick 2`);
-      const stand2 = (await readJson(projFile)).handoffs[0].archive?.status;
-      assert.equal(stand2, 'UNCHECKABLE', `${label}: must become UNCHECKABLE after 60 min (never NOT_ARCHIVED, M14), got ${stand2}`);
+      const status2 = (await readJson(projFile)).handoffs[0].archive?.status;
+      assert.equal(status2, 'UNCHECKABLE', `${label}: must become UNCHECKABLE after 60 min (never NOT_ARCHIVED, M14), got ${status2}`);
 
       const eSt = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 460 });
       assert.equal(await runCli(['status'], eSt.deps), EXIT.OK);
@@ -580,7 +580,7 @@ test('child handoff S7f: local archivedAt disappears during home-list HTTP -> st
     clock.t = T0 + 11 * MIN;
     const eTick = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 420 });
     assert.equal(await runCli(['tick'], eTick.deps), EXIT.OK);
-    assert.equal((await readJson(projFile)).handoffs[0].archive?.status, 'OPEN', 'vanished local evidence during HTTP must keep stand OPEN');
+    assert.equal((await readJson(projFile)).handoffs[0].archive?.status, 'OPEN', 'vanished local evidence during HTTP must keep status OPEN');
   });
 });
 
@@ -780,7 +780,7 @@ test('child handoff S7j: closing with open archive check (tick and wsr project c
   });
 });
 
-const CRASH_GEMELDET_SCRIPT = `
+const CRASH_REPORTED_SCRIPT = `
 import * as fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -859,7 +859,7 @@ test('child handoff S7k: child process exit after archive.reported written befor
     assert.equal(await runCli(['tick'], makeEnv(ws.mainHome, { routes: routesAbsent, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 420 }).deps), EXIT.OK);
     assert.equal((await readJson(projFile)).handoffs[0].archive?.status, 'ARCHIVED');
 
-    const childRes = await spawnChildScript(CRASH_GEMELDET_SCRIPT, {
+    const childRes = await spawnChildScript(CRASH_REPORTED_SCRIPT, {
       WSR_CLI_URL: cliUrl, WSR_STATE_URL: stateUrl, WSR_HOME: ws.mainHome, WSR_ROOT: ws.root,
       WSR_MAIN_ID: mainId, WSR_ARGV: JSON.stringify(['status']),
     });

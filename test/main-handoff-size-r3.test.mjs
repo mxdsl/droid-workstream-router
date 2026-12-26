@@ -175,7 +175,7 @@ async function setupProject(ws, { clock, seatCount = 1, succIds = [uid(2)], extr
   return { routes, stateDir, projFile, proj, mainId, succId: succIds[0], succIds, createdTitles };
 }
 
-function buildSizedMainRecord(proj, { targetBytes, nr = 1, seq = nr, withWeitereFragen = 0 }) {
+function buildSizedMainRecord(proj, { targetBytes, seq = 1, withMoreQuestions = 0 }) {
   const seats = proj.slots.map((s) => ({ role: s.roleId, name: s.name, session: s.sessionId }));
   const baseRec = {
     ...DEFAULT_MAIN_RECORD,
@@ -195,7 +195,7 @@ function buildSizedMainRecord(proj, { targetBytes, nr = 1, seq = nr, withWeitere
       predecessor: proj.main.sessionId,
       successor: PROBE_UUID,
       open_questions: [],
-      ...(withWeitereFragen > 0 ? { more_questions: withWeitereFragen } : {}),
+      ...(withMoreQuestions > 0 ? { more_questions: withMoreQuestions } : {}),
       seats,
     };
     return Buffer.byteLength(`handoff=${PROBE_UUID} seq=${seq}\n\n${JSON.stringify(rec)}`, 'utf8');
@@ -234,9 +234,9 @@ test('S16 (a): question arriving between OFFER and ACK is in open_questions; que
     await writeJson(recFile, DEFAULT_MAIN_RECORD);
     const eNew = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 420 });
     assert.equal(await runCli(['handoff', 'new', '--main', '--file', recFile, '--model', 'model-orch'], eNew.deps), EXIT.PENDING, JSON.stringify(eNew.err));
-    const hInAngebot = (await readJson(projFile)).handoffs.at(-1);
-    assert.equal(hInAngebot.state, 'OFFER');
-    assert.equal(hInAngebot.record, null, 'G4a: offer for art=main must not build a record yet');
+    const hInOffer = (await readJson(projFile)).handoffs.at(-1);
+    assert.equal(hInOffer.state, 'OFFER');
+    assert.equal(hInOffer.record, null, 'G4a: offer for kind=main must not build a record yet');
 
     const offerPost = eNew.posts().find((p) => p.path === msgsPath(succId) && headerOf(p.body.text)?.typ === 'HANDOFF');
     const rSuccOffer = await deliverText(ws, succId, offerPost.body.text, { routes, clock, uuidStart: 440 });
@@ -334,7 +334,7 @@ test('S16 (b): with many open questions, final HANDOFF_DATA text is <= 48,000 B,
 // S16 (c): E2 passes tightly without questions; question arrives before ACK;
 //          doesn't fit even without questions -> receive exits 0, no HANDOFF_DATA,
 //          no POST, DISCARDED(RECORD_TOO_LARGE), G4a + G6 lines, E4 lock lifted,
-//          handoff new --main without --replace starts /m<nr+1>, wsr handoff shows reason
+//          handoff new --main without --replace starts /m<seq+1>, wsr handoff shows reason
 // ===========================================================================
 
 test('S16 (c): E2 passes at 48,000 B without questions; question arrives before ACK -> receive exits 0, 0 POST, DISCARDED(RECORD_TOO_LARGE), G4a+G6 lines, E4 lifted, immediate retry starts /m2', { timeout: CASE_MS }, async () => {
@@ -486,8 +486,8 @@ test('S16 (d): retry of HANDOFF_DATA sends stored text byte-identical even after
 // E2 + G4a boundary: --replace with seq=9 and a 48,000 B record
 // ===========================================================================
 
-test('S16 E2+G4a (--replace seq=9): takeover (nr=9) fits at 48,000 B; replacement (nr=10 -> 48,002 B) ends DISCARDED(RECORD_TOO_LARGE) on ACK with 0 HANDOFF_DATA sent', { timeout: CASE_MS }, async () => {
-  // Takeover (nr=9 -> 48,000 B)
+test('S16 E2+G4a (--replace seq=9): takeover (seq=9) fits at 48,000 B; replacement (seq=10 -> 48,002 B) ends DISCARDED(RECORD_TOO_LARGE) on ACK with 0 HANDOFF_DATA sent', { timeout: CASE_MS }, async () => {
+  // Takeover (seq=9 -> 48,000 B)
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const succId = uid(2);
@@ -516,7 +516,7 @@ test('S16 E2+G4a (--replace seq=9): takeover (nr=9) fits at 48,000 B; replacemen
         },
       },
     };
-    const recFile = path.join(ws.workDir, 's16-nr9-takeover.json');
+    const recFile = path.join(ws.workDir, 's16-seq9-takeover.json');
     await writeJson(recFile, buildSizedMainRecord(pMut, { targetBytes: HANDOFF_DATA_MAX_BYTES, seq: 9 }));
 
     const eNew = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 810 });
@@ -549,15 +549,15 @@ test('S16 E2+G4a (--replace seq=9): takeover (nr=9) fits at 48,000 B; replacemen
     }];
     await writeJson(projFile, pMut);
 
-    const recFile = path.join(ws.workDir, 's16-nr10-replace.json');
+    const recFile = path.join(ws.workDir, 's16-seq10-replace.json');
     await writeJson(recFile, buildSizedMainRecord(pMut, { targetBytes: HANDOFF_DATA_MAX_BYTES, seq: 9 }));
 
     const eNew = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 850 });
     assert.equal(await runCli(['handoff', 'new', '--main', '--file', recFile, '--model', 'model-orch', '--replace'], eNew.deps), EXIT.USAGE, JSON.stringify(eNew.err));
     const offerPost = eNew.posts().find((p) => p.path === msgsPath(succId) && headerOf(p.body.text)?.typ === 'HANDOFF');
-    assert.equal(offerPost, undefined, 'nr=10 (48,002 B) must not send HANDOFF offer');
+    assert.equal(offerPost, undefined, 'seq=10 (48,002 B) must not send HANDOFF offer');
     const pAfter = await readJson(projFile);
     assert.equal(pAfter.main.sessionId, mainId);
-    assert.equal(pAfter.handoffs.find((h) => h.seq === 10), undefined, 'nr=10 must not be started');
+    assert.equal(pAfter.handoffs.find((h) => h.seq === 10), undefined, 'seq=10 must not be started');
   });
 });

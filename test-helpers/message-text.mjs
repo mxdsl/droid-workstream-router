@@ -13,8 +13,8 @@ export function extractBodyText(postBodyText) {
     return { hdr, text: lines.slice(2).join('\n') };
   }
   assert.equal(lines[1], '', 'expected blank line after header');
-  assert.match(lines[2], /^From ".+" \(Workstream-Router\)$/, `expected Von line, got: ${lines[2]}`);
-  assert.equal(lines[3], '', 'expected blank line after Von line');
+  assert.match(lines[2], /^From ".+" \(Workstream-Router\)$/, `expected From line, got: ${lines[2]}`);
+  assert.equal(lines[3], '', 'expected blank line after From line');
   return { hdr, text: lines.slice(4).join('\n') };
 }
 

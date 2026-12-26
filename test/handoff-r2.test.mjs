@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { STATE_DIR_NAME, resolveStateDir } from '../workstream-router/bin/state.mjs';
 import { buildReply, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import { normPath } from '../test-helpers/state-paths.mjs';
 import { fixedPrefixUid as uid, msgsPath, sessPath } from '../test-helpers/session-api.mjs';
 import { readSingleProject } from '../test-helpers/state-snapshots.mjs';
@@ -158,7 +158,7 @@ async function driveToPhase(ws, { phase = 'CONFIRMED', confirmWork = true, clock
   if (phase === 'ACTIVE') {
     return { routes, mainStateDir, projFile, proj, seat, mainId, childId, succId, succ2Id, clock, recFile };
   }
-  const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+  const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
   const eH = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
   const sc = await runCli(['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eH.deps);
   assert.equal(sc === EXIT.OK || sc === EXIT.PENDING, true, JSON.stringify(eH.err));
@@ -246,20 +246,20 @@ test('handoff R2 A1: failed copy POST (HTTP 401) during HANDOFF_OK exits 1, pers
 });
 
 // ===========================================================================
-// A2: Re-check bis deadline inside runAttempt right before HANDOFF_DATA POST
+// A2: Re-check until deadline inside runAttempt right before HANDOFF_DATA POST
 // ===========================================================================
 
-test('handoff R2 A2: clock crossing bis inside runAttempt ATTEMPT save on HANDOFF ACK sends 0 HANDOFF_DATA POSTs and marks event FAILED(DEADLINE) + handoff DISCARDED(DEADLINE)', { timeout: CASE_MS }, async () => {
+test('handoff R2 A2: clock crossing until inside runAttempt ATTEMPT save on HANDOFF ACK sends 0 HANDOFF_DATA POSTs and marks event FAILED(DEADLINE) + handoff DISCARDED(DEADLINE)', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const ctx = await driveToPhase(ws, { phase: 'START', clock });
     const { routes, projFile, mainId, succId, offerEvId } = ctx;
 
-    // Set clock at T0 + 5m (before retry at +10m and before bis at +50m);
-    // jump past bis on the 2nd projFile rename (the ATTEMPT write of HANDOFF_DATA inside runAttempt)
+    // Set clock at T0 + 5m (before retry at +10m and before until at +50m);
+    // jump past until on the 2nd projFile rename (the ATTEMPT write of HANDOFF_DATA inside runAttempt)
     clock.t = T0 + 5 * MIN;
     let projRenames = 0;
-    let jumpedOnVersuch = false;
+    let jumpedOnAttempt = false;
     const ackOffer = buildReply({ typ: 'ACK', ref: offerEvId, from: succId, target: mainId });
     const rAck = await deliverText(ws.mainHome, ws.workDir, mainId, ackOffer, {
       routes, clock, uuidStart: 500,
@@ -272,8 +272,8 @@ test('handoff R2 A2: clock crossing bis inside runAttempt ATTEMPT save on HANDOF
             if (projRenames === 2) {
               const dEv = snap.slots[0].events.find((e) => e.typ === 'HANDOFF_DATA');
               assert.equal(dEv?.state, 'ATTEMPT', '2nd rename must be runAttempt ATTEMPT write for HANDOFF_DATA');
-              jumpedOnVersuch = true;
-              clock.t = T0 + 50 * MIN + 1000; // crossed bis right before rest.send
+              jumpedOnAttempt = true;
+              clock.t = T0 + 50 * MIN + 1000; // crossed until right before rest.send
             }
           }
           return res;
@@ -281,8 +281,8 @@ test('handoff R2 A2: clock crossing bis inside runAttempt ATTEMPT save on HANDOF
       },
     });
 
-    assert.equal(jumpedOnVersuch, true, 'ATTEMPT rename hook must have fired');
-    assert.equal(rAck.posts().length, 0, 'must send 0 HANDOFF_DATA POSTs after crossing bis');
+    assert.equal(jumpedOnAttempt, true, 'ATTEMPT rename hook must have fired');
+    assert.equal(rAck.posts().length, 0, 'must send 0 HANDOFF_DATA POSTs after crossing until');
     const pAfter = await readJson(projFile);
     const dataEv = pAfter.slots[0].events.find((e) => e.typ === 'HANDOFF_DATA');
     assert.ok(dataEv, 'HANDOFF_DATA event must exist');
@@ -356,12 +356,12 @@ test('handoff R2 P2 (A4, A6, A7): handoff start --dry writes nothing on due hand
     const ansBody = eAns.posts().find((p) => p.path === msgsPath(succId)).body.text;
     assert.equal(ansBody.endsWith(`\n\n${quoteMarker}\nOpen question #1`), true, `U4 block must still be appended:\n${ansBody}`);
 
-    // A4: start a due handoff, advance past bis, run handoff start --dry -> 0 writes (project byte-identical)
-    const kw2 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    // A4: start a due handoff, advance past until, run handoff start --dry -> 0 writes (project byte-identical)
+    const kw2 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart2 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 540 });
     await runCli(['handoff', 'start', seat.name, '--to', succ2Id, '--file', recFile, '--passcode', kw2], eStart2.deps);
     clock.t += 55 * MIN;
-    const kwDry = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kwDry = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const rawBeforeDry = await fsp.readFile(projFile);
     const eDry = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 560 });
     assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', succ2Id, '--file', recFile, '--dry', '--passcode', kwDry], eDry.deps);
@@ -397,40 +397,40 @@ test('handoff R2 A9: HANDOFF event without ev.handoffId (handoff=<id> only in bo
 });
 
 // ===========================================================================
-// A2 (runHandoffStart): Pre-POST bis deadline guard inside runAttempt
+// A2 (runHandoffStart): Pre-POST until deadline guard inside runAttempt
 // ===========================================================================
 
-test('handoff R3 A2 (runHandoffStart): clock crossing bis inside runAttempt ATTEMPT save sends 0 HANDOFF POSTs, marks FAILED(DEADLINE) + DISCARDED(DEADLINE), and exits 1', { timeout: CASE_MS }, async () => {
+test('handoff R3 A2 (runHandoffStart): clock crossing until inside runAttempt ATTEMPT save sends 0 HANDOFF POSTs, marks FAILED(DEADLINE) + DISCARDED(DEADLINE), and exits 1', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const { routes, projFile, seat, mainId, succId, recFile } = await driveToPhase(ws, { phase: 'ACTIVE', clock });
 
-    let jumpedOnVersuch = false;
+    let jumpedOnAttempt = false;
     const eStart = makeEnv(ws.mainHome, {
       routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500,
       fsOverrides: {
         rename: async (orig, src, dst) => {
           const snap = normPath(dst) === normPath(projFile) ? JSON.parse(await fsp.readFile(src, 'utf8')) : null;
           const res = await orig(src, dst);
-          if (!jumpedOnVersuch && snap) {
+          if (!jumpedOnAttempt && snap) {
             const hEv = snap.slots[0].events.find((e) => e.typ === 'HANDOFF');
             if (hEv?.state === 'ATTEMPT') {
-              jumpedOnVersuch = true;
-              clock.t = T0 + 50 * MIN + 1000; // crossed bis inside runAttempt's ATTEMPT save before rest.send
+              jumpedOnAttempt = true;
+              clock.t = T0 + 50 * MIN + 1000; // crossed until inside runAttempt's ATTEMPT save before rest.send
             }
           }
           return res;
         },
       },
     });
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const argv = ['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw];
     assertStateInTemp(ws.mainHome, argv, eStart.deps);
     const code = await runCli(argv, eStart.deps);
 
-    assert.equal(jumpedOnVersuch, true, 'ATTEMPT rename hook must have fired');
+    assert.equal(jumpedOnAttempt, true, 'ATTEMPT rename hook must have fired');
     assert.equal(code, EXIT.FAIL, `handoff start must exit 1 via exitOf(ev), got ${code}`);
-    assert.equal(eStart.posts().length, 0, 'must send 0 HANDOFF POSTs after crossing bis');
+    assert.equal(eStart.posts().length, 0, 'must send 0 HANDOFF POSTs after crossing until');
     const pAfter = await readJson(projFile);
     const offerEv = pAfter.slots[0].events.find((e) => e.typ === 'HANDOFF');
     assert.ok(offerEv, 'HANDOFF event must exist');
@@ -505,7 +505,7 @@ test('handoff ACK post-write deadline expiry exits 1, prints FAILED(DEADLINE), p
             const dEv = snap.slots[0].events.find((e) => e.typ === 'HANDOFF_DATA');
             if (dEv?.state === 'PLANNED') {
               jumpedAfterFirstWrite = true;
-              clock.t = T0 + 50 * MIN + 1000; // crossed bis right after writeProj, before runAttempt
+              clock.t = T0 + 50 * MIN + 1000; // crossed until right after writeProj, before runAttempt
             }
           }
           return res;
@@ -515,7 +515,7 @@ test('handoff ACK post-write deadline expiry exits 1, prints FAILED(DEADLINE), p
 
     assert.equal(jumpedAfterFirstWrite, true, 'PLANNED rename hook must have fired');
     assert.equal(rAck.code, EXIT.FAIL, `wsr receive must exit 1 on post-write deadline expiry, got ${rAck.code}`);
-    assert.equal(rAck.posts().length, 0, 'must send 0 HANDOFF_DATA POSTs after crossing bis');
+    assert.equal(rAck.posts().length, 0, 'must send 0 HANDOFF_DATA POSTs after crossing until');
 
     const pAfter = await readJson(projFile);
     const dataEv = pAfter.slots[0].events.find((e) => e.typ === 'HANDOFF_DATA');
@@ -545,7 +545,7 @@ test('handoff ACK beforeSend deadline abort exits 1, prints FAILED(DEADLINE), pe
 
     clock.t = T0 + 5 * MIN;
     let projRenames = 0;
-    let jumpedOnVersuch = false;
+    let jumpedOnAttempt = false;
     const ackOffer = buildReply({ typ: 'ACK', ref: offerEvId, from: succId, target: mainId });
     const rAck = await deliverText(ws.mainHome, ws.workDir, mainId, ackOffer, {
       routes, clock, uuidStart: 500,
@@ -558,7 +558,7 @@ test('handoff ACK beforeSend deadline abort exits 1, prints FAILED(DEADLINE), pe
             if (projRenames === 2) {
               const dEv = snap.slots[0].events.find((e) => e.typ === 'HANDOFF_DATA');
               assert.equal(dEv?.state, 'ATTEMPT');
-              jumpedOnVersuch = true;
+              jumpedOnAttempt = true;
               clock.t = T0 + 50 * MIN + 1000;
             }
           }
@@ -567,7 +567,7 @@ test('handoff ACK beforeSend deadline abort exits 1, prints FAILED(DEADLINE), pe
       },
     });
 
-    assert.equal(jumpedOnVersuch, true, 'ATTEMPT rename hook must have fired');
+    assert.equal(jumpedOnAttempt, true, 'ATTEMPT rename hook must have fired');
     assert.equal(rAck.code, EXIT.FAIL, `wsr receive must exit 1 on beforeSend deadline abort, got ${rAck.code}`);
     assert.equal(rAck.posts().length, 0);
 

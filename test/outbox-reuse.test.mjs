@@ -564,7 +564,7 @@ test('closing project with an open outbox message reports FAILED(CLOSING) once w
   await withTempHome('wsr-reuse-close-interactive-', async (ws) => {
     const { proj, projFile, projId, mainId, childId } = await createActiveProjectWithSeat({
       stateDir: ws.stateDir,
-      withAnfrage: false,
+      withRequest: false,
     });
     await writeJson(projFile, {
       ...proj,
@@ -619,7 +619,7 @@ test('closing project with an open outbox message reports FAILED(CLOSING) once w
   await withTempHome('wsr-reuse-close-json-', async (ws) => {
     const { proj, projFile, projId, mainId, childId } = await createActiveProjectWithSeat({
       stateDir: ws.stateDir,
-      withAnfrage: false,
+      withRequest: false,
     });
     await writeJson(projFile, { ...proj, status: 'CLOSED', closedAt: new Date(T0 - MIN).toISOString() });
     const evId = uid(531);
@@ -650,7 +650,7 @@ test('partial write failure inside finalizeBlockedOutbox preserves and reports a
   await withTempHome('wsr-reuse-close-partial-write-', async (ws) => {
     const { proj, projFile, projId, mainId, childId } = await createActiveProjectWithSeat({
       stateDir: ws.stateDir,
-      withAnfrage: false,
+      withRequest: false,
     });
     await writeJson(projFile, { ...proj, status: 'CLOSED', closedAt: new Date(T0 - MIN).toISOString() });
     const ev1Id = uid(535);
@@ -713,7 +713,7 @@ test('later error in runPreCommandMaintenance preserves and reports already-fina
   await withTempHome('wsr-reuse-close-later-throw-', async (ws) => {
     const { proj, projFile, projId, mainId, childId } = await createActiveProjectWithSeat({
       stateDir: ws.stateDir,
-      withAnfrage: false,
+      withRequest: false,
     });
     await writeJson(projFile, { ...proj, status: 'CLOSED', closedAt: new Date(T0 - MIN).toISOString() });
     const blockedId = uid(537);
@@ -765,7 +765,7 @@ test('runPreCommandMaintenance with holdReports true persists reportPending and 
   await withTempHome('wsr-reuse-close-hold-true-', async (ws) => {
     const { proj, projFile, projId, mainId, childId } = await createActiveProjectWithSeat({
       stateDir: ws.stateDir,
-      withAnfrage: false,
+      withRequest: false,
     });
     await writeJson(projFile, { ...proj, status: 'CLOSED', closedAt: new Date(T0 - MIN).toISOString() });
     const evId = uid(539);
@@ -822,7 +822,7 @@ test('runPreCommandMaintenance with holdReports true persists reportPending and 
   await withTempHome('wsr-reuse-close-hold-partial-', async (ws) => {
     const { proj, projFile, projId, mainId, childId } = await createActiveProjectWithSeat({
       stateDir: ws.stateDir,
-      withAnfrage: false,
+      withRequest: false,
     });
     await writeJson(projFile, { ...proj, status: 'CLOSED', closedAt: new Date(T0 - MIN).toISOString() });
     const { ev: ev1 } = await writeOutboxEntry(ws.stateDir, {
@@ -890,7 +890,7 @@ test('background tick followed by status reports a closing-project failure once 
   await withTempHome('wsr-reuse-close-tick-first-', async (ws) => {
     const { proj, projFile, projId, mainId, childId } = await createActiveProjectWithSeat({
       stateDir: ws.stateDir,
-      withAnfrage: false,
+      withRequest: false,
     });
     await writeJson(projFile, {
       ...proj,
@@ -935,7 +935,7 @@ test('project blocked between finalizeBlockedOutbox and processDue reports FAILE
     await withTempHome(`wsr-reuse-race-cmd-${idx}-`, async (ws) => {
       const { proj, projFile, projId, mainId, childId } = await createActiveProjectWithSeat({
         stateDir: ws.stateDir,
-        withAnfrage: false,
+        withRequest: false,
       });
       const evId = uid(550 + idx);
       const { filePath } = await writeOutboxEntry(ws.stateDir, dc.makeOpts(projId, mainId, childId, evId));
@@ -994,7 +994,7 @@ test('project blocked between finalizeBlockedOutbox and processDue holds reportP
     await withTempHome(`wsr-reuse-race-tick-${idx}-`, async (ws) => {
       const { proj, projFile, projId, mainId, childId } = await createActiveProjectWithSeat({
         stateDir: ws.stateDir,
-        withAnfrage: false,
+        withRequest: false,
       });
       const evId = uid(560 + idx);
       const { filePath } = await writeOutboxEntry(ws.stateDir, dc.makeOpts(projId, mainId, childId, evId));

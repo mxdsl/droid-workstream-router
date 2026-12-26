@@ -98,8 +98,8 @@ test('F45 / V4: CRLF vs LF len/sha, Windows path and umlauts survive byte-identi
 
     const body1 = e1.posts()[0].body.text;
     const body2 = e2.posts()[0].body.text;
-    const [hdr1, , von1, , ...rest1] = body1.split('\n');
-    const [hdr2, , von2, , ...rest2] = body2.split('\n');
+    const [hdr1, , fromLine1, , ...rest1] = body1.split('\n');
+    const [hdr2, , fromLine2, , ...rest2] = body2.split('\n');
 
     assert.match(hdr1, HEADER_RE);
     assert.match(hdr2, HEADER_RE);
@@ -108,8 +108,8 @@ test('F45 / V4: CRLF vs LF len/sha, Windows path and umlauts survive byte-identi
     assert.equal(lenSha(hdr2), 'len=54 sha=558cd70a12f882c6');
     assert.equal(lenSha(hdr1), lenSha(hdr2));
     assert.ok(hdr1.includes(`f=${ownId} t=${targetId}`));
-    assert.equal(von1, 'From "Östliche Führung" (Workstream-Router)');
-    assert.equal(von2, 'From "Östliche Führung" (Workstream-Router)');
+    assert.equal(fromLine1, 'From "Östliche Führung" (Workstream-Router)');
+    assert.equal(fromLine2, 'From "Östliche Führung" (Workstream-Router)');
     assert.equal(rest1.join('\n'), lfText);
     assert.equal(rest2.join('\n'), lfText);
     assert.ok(body1.includes(winPath));
@@ -632,7 +632,7 @@ test('F22: recordReply and applyReply preserve endState, handle ACK/NACK variant
   });
 });
 
-test('decide() slot policy: retries after unbekannt, angenommen, nicht_gesendet, 404, not abgelehnt', () => {
+test('decide() slot policy: retries after unknown, accepted, not_sent, 404, not rejected', () => {
   const t0 = Date.parse('2026-05-01T12:00:00.000Z');
   const mk = (cls, status = null) => ({
     kind: 'slot',
@@ -684,7 +684,7 @@ test('Output hygiene: ESC, newline, and API key in workstream title are sanitize
   });
 });
 
-test('Edge cases: mixed 404+offline stays open until deadline -> history, crashed ATTEMPT -> unbekannt, empty text & bad --file -> exit 2', async () => {
+test('Edge cases: mixed 404+offline stays open until deadline -> history, crashed ATTEMPT -> unknown, empty text & bad --file -> exit 2', async () => {
   await withTempHome(async (tmp) => {
     const targetId = uid(1);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
@@ -726,7 +726,7 @@ test('Edge cases: mixed 404+offline stays open until deadline -> history, crashe
     assert.equal(e60.posts().length, 0);
     assert.equal(e60.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/messages')).length, 1);
 
-    // Crashed ATTEMPT (class: null) counts as unbekannt -> no retry at +10min, history at +60min
+    // Crashed ATTEMPT (class: null) counts as unknown -> no retry at +10min, history at +60min
     const t0 = Date.parse('2026-05-01T12:00:00.000Z');
     const crashed = {
       kind: 'free', state: 'ATTEMPT', endState: null,
@@ -772,7 +772,7 @@ test('S04-CRED: due retry without FACTORY_API_KEY exits 1, keeps attempts unchan
 });
 
 test('S04-FALLBACK: fallback classifies 404/403 only when both paths match and stores fallbackFrom', async () => {
-  // /messages 403 + execute 404 -> unbekannt, no retry for free target, never TARGET_GONE even after 3 attempts
+  // /messages 403 + execute 404 -> unknown, no retry for free target, never TARGET_GONE even after 3 attempts
   await withTempHome(async (tmp) => {
     const targetId = uid(1);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
@@ -969,8 +969,8 @@ test('V1: single double-404 attempt at +60min runs one history read -> UNVERIFIA
   });
 });
 
-test('V2: fallback matrix (405+403 unbekannt, 405+404 x3 never TARGET_GONE, 405+401 AUTH, 405+429/ECONNREFUSED nicht_gesendet)', async () => {
-  // /messages 405 + execute 403 -> unbekannt, open, no NO_ACCESS, no retry
+test('V2: fallback matrix (405+403 unknown, 405+404 x3 never TARGET_GONE, 405+401 AUTH, 405+429/ECONNREFUSED not_sent)', async () => {
+  // /messages 405 + execute 403 -> unknown, open, no NO_ACCESS, no retry
   await withTempHome(async (tmp) => {
     const targetId = uid(1);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
@@ -1021,7 +1021,7 @@ test('V2: fallback matrix (405+403 unbekannt, 405+404 x3 never TARGET_GONE, 405+
     assert.equal(ev20.endState, null);
   });
 
-  // /messages 405 + execute 401 -> AUTH; 405 + 429 -> nicht_gesendet; 405 + ECONNREFUSED -> nicht_gesendet
+  // /messages 405 + execute 401 -> AUTH; 405 + 429 -> not_sent; 405 + ECONNREFUSED -> not_sent
   await withTempHome(async (tmp) => {
     const id1 = uid(3), id2 = uid(4), id3 = uid(5);
     const refused = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) });

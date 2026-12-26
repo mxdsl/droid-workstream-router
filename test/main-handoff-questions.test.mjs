@@ -312,15 +312,15 @@ test('main handoff S7a: row (1) question before W1 -> stored once at M1, S answe
     const rQAckChild = await deliverText(ws.childHome, ws.workDir, childId, qAckPost.body.text, { routes, clock, uuidStart: 240 });
     assert.equal(rQAckChild.code, EXIT.OK);
 
-    // W1 switches main M1 -> S (stand OPEN)
+    // W1 switches main M1 -> S (status OPEN)
     clock.t += MIN;
-    const { mainwechselEventIds } = await switchByHand({
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
       handoffId, at: new Date(clock.t).toISOString(), status: 'OPEN',
     });
     await markSwitchSentAndTakeoverAcked(projFile, new Date(clock.t).toISOString());
     const pSwitched = await readJson(projFile);
-    const mwEv = pSwitched.slots[0].events.find((e) => e.eventId === mainwechselEventIds[0]);
+    const mwEv = pSwitched.slots[0].events.find((e) => e.eventId === mainSwitchEventIds[0]);
     const qEntry = pSwitched.questions.find((q) => q.eventId === qEvId);
     assert.ok(qEntry, 'question must be stored in p.questions');
     assert.equal(pSwitched.questions.filter((q) => q.eventId === qEvId).length, 1);
@@ -330,7 +330,7 @@ test('main handoff S7a: row (1) question before W1 -> stored once at M1, S answe
     const eAns = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 260 });
     assertStateInTemp(ws.mainHome, ['answer', qEntry.questionId.slice(0, 8), '--source', 'user', 'Bind port 8080'], eAns.deps);
     const ansCode = await runCli(['answer', qEntry.questionId.slice(0, 8), '--source', 'user', 'Bind port 8080'], eAns.deps);
-    assert.equal(ansCode, EXIT.PENDING, `wsr answer while stand=OPEN must exit 3: out=${JSON.stringify(eAns.out)} err=${JSON.stringify(eAns.err)}`);
+    assert.equal(ansCode, EXIT.PENDING, `wsr answer while status=OPEN must exit 3: out=${JSON.stringify(eAns.out)} err=${JSON.stringify(eAns.err)}`);
     assert.equal(eAns.posts().filter((p) => p.path === msgsPath(childId)).length, 0, 'answer must NOT be posted before K confirms');
 
     const pHeld = await readJson(projFile);
@@ -387,12 +387,12 @@ test('main handoff S7b: row (2) question after W1 before Z1 -> M1 accepts via pr
     const { mainId, succId, childId, projectName, routes, mainStateDir, childStateDir, projFile, proj, seat } = ctx;
     const slot8 = seat.roleId.slice(0, 8).toLowerCase();
 
-    const { mainwechselEventIds } = await switchByHand({
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
       handoffId, at: new Date(clock.t).toISOString(), status: 'OPEN',
     });
     await markSwitchSentAndTakeoverAcked(projFile, new Date(clock.t).toISOString());
-    const mwEv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mainwechselEventIds[0]);
+    const mwEv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mainSwitchEventIds[0]);
 
     // K (still pointing at M1) asks a question after W1, before Z1
     const qText = 'Which branch should the build target?';
@@ -404,7 +404,7 @@ test('main handoff S7b: row (2) question after W1 before Z1 -> M1 accepts via pr
     // Deliver QUESTION to M1 -> W4 accepts, ACKs K, and in the same write adds forwarding MSG (A11) to p.mainEvents
     clock.t += MIN;
     const rQMain = await deliverText(ws.mainHome, ws.workDir, mainId, qBody, { routes, clock, uuidStart: 240 });
-    assert.equal(rQMain.code, EXIT.OK, `M1 must accept question via vorgaenger (W4): out=${JSON.stringify(rQMain.out)} err=${JSON.stringify(rQMain.err)}`);
+    assert.equal(rQMain.code, EXIT.OK, `M1 must accept question via predecessors (W4): out=${JSON.stringify(rQMain.out)} err=${JSON.stringify(rQMain.err)}`);
 
     const posts = rQMain.posts();
     const ackIdx = posts.findIndex((p) => p.path === msgsPath(childId) && headerOf(p.body.text)?.typ === 'ACK');
@@ -560,14 +560,14 @@ test('main handoff S7c: row (3a) question stored at M1, ACK not yet at K, Z1 red
     const m1AckPost = rQMain.posts().find((p) => p.path === msgsPath(childId));
     assert.ok(m1AckPost && extractReply(m1AckPost.body.text).hdr.typ === 'ACK');
 
-    // W1 switches main M1 -> S (stand OPEN)
+    // W1 switches main M1 -> S (status OPEN)
     clock.t += MIN;
-    const { mainwechselEventIds } = await switchByHand({
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
       handoffId, at: new Date(clock.t).toISOString(), status: 'OPEN',
     });
     await markSwitchSentAndTakeoverAcked(projFile, new Date(clock.t).toISOString());
-    const mwEv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mainwechselEventIds[0]);
+    const mwEv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mainSwitchEventIds[0]);
 
     // K receives MAIN_SWITCH -> Z1/Z2 redirects open QUESTION to S with the EXACT SAME eventId (M4)
     const rMw = await deliverText(ws.childHome, ws.workDir, childId, mwEv.body, { routes, clock, uuidStart: 250 });
@@ -607,7 +607,7 @@ test('main handoff S7c: row (3a) question stored at M1, ACK not yet at K, Z1 red
     assert.equal(rM1AckLate.code, EXIT.OK);
     assert.equal(await fsp.readFile(outboxFile, 'utf8'), rawOutboxBeforeM1Ack, 'M1 late ACK must change nothing in K outbox');
 
-    // S answers (held while stand=OPEN) -> deliver MAIN_SWITCH ACK -> tick sends ANSWER once -> K accepts once
+    // S answers (held while status=OPEN) -> deliver MAIN_SWITCH ACK -> tick sends ANSWER once -> K accepts once
     const eAns = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 290 });
     assert.equal(await runCli(['answer', qEntry.questionId.slice(0, 8), '--source', 'user', 'Use v2'], eAns.deps), EXIT.PENDING);
     assert.equal(eAns.posts().filter((p) => p.path === msgsPath(childId)).length, 0);
@@ -637,14 +637,14 @@ test('main handoff S7d: row (3b) S stores redirected question first, delayed cop
       childId, routes, clock, text: 'Deploy window?', uuidStart: 220,
     });
 
-    // W1 switches main M1 -> S (stand OPEN)
+    // W1 switches main M1 -> S (status OPEN)
     clock.t += MIN;
-    const { mainwechselEventIds } = await switchByHand({
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
       handoffId, at: new Date(clock.t).toISOString(), status: 'OPEN',
     });
     await markSwitchSentAndTakeoverAcked(projFile, new Date(clock.t).toISOString());
-    const mwEv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mainwechselEventIds[0]);
+    const mwEv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mainSwitchEventIds[0]);
 
     // K receives MAIN_SWITCH -> Z1/Z2 redirects question to S and sends it to S FIRST
     const rMw = await deliverText(ws.childHome, ws.workDir, childId, mwEv.body, { routes, clock, uuidStart: 240 });
@@ -706,12 +706,12 @@ test('main handoff S7e: row (4) question after Z1 -> goes straight to S, answere
     const ctx = await setupProjectWithChild(ws, { clock });
     const { mainId, succId, childId, routes, mainStateDir, childStateDir, projFile, proj } = ctx;
 
-    const { mainwechselEventIds } = await switchByHand({
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
       handoffId, at: new Date(clock.t).toISOString(), status: 'OPEN',
     });
     await markSwitchSentAndTakeoverAcked(projFile, new Date(clock.t).toISOString());
-    const mwEv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mainwechselEventIds[0]);
+    const mwEv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mainSwitchEventIds[0]);
 
     // K runs Z1 and S receives K's confirmation ACK
     const rMw = await deliverText(ws.childHome, ws.workDir, childId, mwEv.body, { routes, clock, uuidStart: 230 });
@@ -762,13 +762,13 @@ test('main handoff S7f: row (5) M1 became main of another active project P2; que
     const { mainId, succId, childId, projectName, routes: baseRoutes, mainStateDir, childStateDir, projFile: p1File, proj: p1, seat } = ctx;
     const slot8 = seat.roleId.slice(0, 8).toLowerCase();
 
-    // Switch P1 from M1 -> S (stand OPEN)
-    const { mainwechselEventIds } = await switchByHand({
+    // Switch P1 from M1 -> S (status OPEN)
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir, projectId: p1.projectId, successorId: succId,
       handoffId, at: new Date(clock.t).toISOString(), status: 'OPEN',
     });
     await markSwitchSentAndTakeoverAcked(p1File, new Date(clock.t).toISOString());
-    const mwEv = (await readJson(p1File)).slots[0].events.find((e) => e.eventId === mainwechselEventIds[0]);
+    const mwEv = (await readJson(p1File)).slots[0].events.find((e) => e.eventId === mainSwitchEventIds[0]);
 
     // M1 now starts a SECOND active project P2 in the same home
     const routes = {

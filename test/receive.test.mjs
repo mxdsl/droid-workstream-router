@@ -52,7 +52,7 @@ function makeEnv(tmp, {
 }
 
 const okPost = (id) => ({ [`POST /api/v0/sessions/${id}/messages`]: { status: 200, json: { ok: true } } });
-const assignBody = ({ eventId, projectId, from, target, roleId, name = 'Main', projectName = 'Alpha', mainHost = 'host-A', bis, until = bis, extra = '' }) =>
+const assignBody = ({ eventId, projectId, from, target, roleId, name = 'Main', projectName = 'Alpha', mainHost = 'host-A', until, extra = '' }) =>
   buildMessage({
     typ: 'ASSIGN', eventId, projectId, from, target, roleId, name,
     text: `project=${projectName} mainHost=${mainHost} until=${until}${extra ? `\n${extra}` : ''}`,
@@ -312,16 +312,16 @@ test('F57: crash around rename leaves either complete old file (retry takes over
   });
 });
 
-test('F55: ASSIGN rejects now == bis and now > bis, accepts now < bis; RELEASE before late ASSIGN leaves session free with no file', async () => {
+test('F55: ASSIGN rejects now == until and now > until, accepts now < until; RELEASE before late ASSIGN leaves session free with no file', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2), projId = uid(3), roleId = uid(4);
-    const bis = '2026-05-01T12:50:00.000Z';
+    const until = '2026-05-01T12:50:00.000Z';
     const rel = buildMessage({ typ: 'RELEASE', eventId: uid(30), projectId: projId, from: mainId, target: childId, roleId, name: 'Main', text: 'release' }).body;
-    const assignEq = assignBody({ eventId: uid(31), projectId: projId, from: mainId, target: childId, roleId, bis });
-    const assignPast = assignBody({ eventId: uid(32), projectId: projId, from: mainId, target: childId, roleId, bis });
+    const assignEq = assignBody({ eventId: uid(31), projectId: projId, from: mainId, target: childId, roleId, until });
+    const assignPast = assignBody({ eventId: uid(32), projectId: projId, from: mainId, target: childId, roleId, until });
 
-    // RELEASE(r) before late ASSIGN(r) at now == bis and now > bis
-    const clock = { t: Date.parse(bis) };
+    // RELEASE(r) before late ASSIGN(r) at now == until and now > until
+    const clock = { t: Date.parse(until) };
     const eRel = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', rel], eRel.deps), EXIT.FAIL);
     assert.equal(eRel.fsMutating.length, 0);
@@ -339,8 +339,8 @@ test('F55: ASSIGN rejects now == bis and now > bis, accepts now < bis; RELEASE b
     assert.match(eGt.posts()[0].body.text, /reason=UNASSIGNED/);
     await assert.rejects(() => fsp.access(eGt.sessionFile(childId)));
 
-    // now < bis is accepted
-    clock.t = Date.parse(bis) - 1;
+    // now < until is accepted
+    clock.t = Date.parse(until) - 1;
     const eLt = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignEq], eLt.deps), EXIT.OK);
     assert.equal((await eLt.readSession(childId)).membership.projectId, projId);
@@ -351,13 +351,13 @@ test('F56: old RELEASE from P after detach and joining Q leaves Q unchanged; WOR
   await withTempHome(async (tmp) => {
     const mainP = uid(1), mainQ = uid(2), childId = uid(3), projP = uid(4), projQ = uid(5), roleP = uid(6), roleQ = uid(7);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
-    const bis = '2026-05-01T12:50:00.000Z';
+    const until = '2026-05-01T12:50:00.000Z';
 
     // Join P -> detach -> join Q
-    assert.equal(await runCli(['receive', assignBody({ eventId: uid(40), projectId: projP, from: mainP, target: childId, roleId: roleP, projectName: 'Proj P', bis })],
+    assert.equal(await runCli(['receive', assignBody({ eventId: uid(40), projectId: projP, from: mainP, target: childId, roleId: roleP, projectName: 'Proj P', until })],
       makeEnv(tmp, { routes: okPost(mainP), env: { FACTORY_SESSION_ID: childId }, clock }).deps), EXIT.OK);
     assert.equal(await runCli(['detach'], makeEnv(tmp, { env: { FACTORY_SESSION_ID: childId }, clock }).deps), EXIT.OK);
-    assert.equal(await runCli(['receive', assignBody({ eventId: uid(41), projectId: projQ, from: mainQ, target: childId, roleId: roleQ, projectName: 'Proj Q', bis })],
+    assert.equal(await runCli(['receive', assignBody({ eventId: uid(41), projectId: projQ, from: mainQ, target: childId, roleId: roleQ, projectName: 'Proj Q', until })],
       makeEnv(tmp, { routes: okPost(mainQ), env: { FACTORY_SESSION_ID: childId }, clock }).deps), EXIT.OK);
 
     // Old RELEASE from P
@@ -401,15 +401,15 @@ test('F56: old RELEASE from P after detach and joining Q leaves Q unchanged; WOR
   });
 });
 
-test('F61: ASSIGN stores mainHost and projectName with spaces; missing mainHost or bis sends NACK(UNASSIGNED)', async () => {
+test('F61: ASSIGN stores mainHost and projectName with spaces; missing mainHost or until sends NACK(UNASSIGNED)', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2), projId = uid(3), roleId = uid(4);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
 
     for (const [i, text] of [
       'project=NoHost until=2026-05-01T12:50:00.000Z',
-      'project=NoBis mainHost=comp-A',
-      'project=BadBis mainHost=comp-A until=not-a-date',
+      'project=NoUntil mainHost=comp-A',
+      'project=BadUntil mainHost=comp-A until=not-a-date',
       'project=BadCal mainHost=comp-A until=2026-02-30T12:50:00.000Z',
     ].entries()) {
       const body = buildMessage({ typ: 'ASSIGN', eventId: uid(50 + i), projectId: projId, from: mainId, target: childId, roleId, name: 'Main', text }).body;
@@ -467,13 +467,13 @@ test('F20 / F39: second ASSIGN while member gets NACK(OCCUPIED, first project); 
   await withTempHome(async (tmp) => {
     const mainP = uid(1), mainQ = uid(2), childId = uid(3), projP = uid(4), projQ = uid(5), roleP = uid(6), roleQ = uid(7);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
-    const bis = '2026-05-01T12:50:00.000Z';
+    const until = '2026-05-01T12:50:00.000Z';
 
-    const aP = assignBody({ eventId: uid(70), projectId: projP, from: mainP, target: childId, roleId: roleP, projectName: 'First Project', bis });
+    const aP = assignBody({ eventId: uid(70), projectId: projP, from: mainP, target: childId, roleId: roleP, projectName: 'First Project', until });
     assert.equal(await runCli(['receive', aP], makeEnv(tmp, { routes: okPost(mainP), env: { FACTORY_SESSION_ID: childId }, clock }).deps), EXIT.OK);
 
     const idQ = uid(71);
-    const aQ = assignBody({ eventId: idQ, projectId: projQ, from: mainQ, target: childId, roleId: roleQ, projectName: 'Second Project', bis });
+    const aQ = assignBody({ eventId: idQ, projectId: projQ, from: mainQ, target: childId, roleId: roleQ, projectName: 'Second Project', until });
     const eBusy = makeEnv(tmp, { routes: okPost(mainQ), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', aQ], eBusy.deps), EXIT.FAIL);
     assert.equal(eBusy.fsMutating.length, 0);
@@ -595,12 +595,12 @@ test('Producer to consumer: send -> receive -> ACK -> sender receive ends CONFIR
   });
 });
 
-test('Mutation probe: mutating e, sha, t, r, mainHost, or bis prevents original takeover', async () => {
+test('Mutation probe: mutating e, sha, t, r, mainHost, or until prevents original takeover', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2), otherId = uid(9), projId = uid(3), roleId = uid(4), origEvId = uid(100);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
-    const origBis = '2026-05-01T12:50:00.000Z';
-    const origAssign = assignBody({ eventId: origEvId, projectId: projId, from: mainId, target: childId, roleId, projectName: 'Probe', mainHost: 'host-A', until: origBis });
+    const origUntil = '2026-05-01T12:50:00.000Z';
+    const origAssign = assignBody({ eventId: origEvId, projectId: projId, from: mainId, target: childId, roleId, projectName: 'Probe', mainHost: 'host-A', until: origUntil });
 
     // Mutate sha -> NACK(DAMAGED), not taken over
     const mutSha = origAssign.replace(/sha=[0-9a-f]{16}/, 'sha=ffffffffffffffff');
@@ -610,12 +610,12 @@ test('Mutation probe: mutating e, sha, t, r, mainHost, or bis prevents original 
     const mutT = origAssign.replace(`t=${childId}`, `t=${otherId}`);
     assert.equal(await runCli(['receive', mutT], makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock }).deps), EXIT.REJECTED);
 
-    // Mutate bis (expired) -> NACK(UNASSIGNED), not taken over
-    const mutBis = assignBody({ eventId: origEvId, projectId: projId, from: mainId, target: childId, roleId, projectName: 'Probe', mainHost: 'host-A', until: '2026-05-01T12:00:00.000Z' });
-    assert.equal(await runCli(['receive', mutBis], makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock }).deps), EXIT.FAIL);
+    // Mutate until (expired) -> NACK(UNASSIGNED), not taken over
+    const mutUntil = assignBody({ eventId: origEvId, projectId: projId, from: mainId, target: childId, roleId, projectName: 'Probe', mainHost: 'host-A', until: '2026-05-01T12:00:00.000Z' });
+    assert.equal(await runCli(['receive', mutUntil], makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock }).deps), EXIT.FAIL);
 
     // Mutate mainHost (removed/empty) -> NACK(UNASSIGNED), not taken over
-    const mutHost = buildMessage({ typ: 'ASSIGN', eventId: origEvId, projectId: projId, from: mainId, target: childId, roleId, name: 'Main', text: `project=Probe mainHost= until=${origBis}` }).body;
+    const mutHost = buildMessage({ typ: 'ASSIGN', eventId: origEvId, projectId: projId, from: mainId, target: childId, roleId, name: 'Main', text: `project=Probe mainHost= until=${origUntil}` }).body;
     assert.equal(await runCli(['receive', mutHost], makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock }).deps), EXIT.FAIL);
 
     // Accept original ASSIGN now
@@ -765,9 +765,9 @@ test('F32 / K2b edges: any higher wsr version exits 5; ASSIGN without project, s
       assert.equal(e.fsMutating.length, 0);
       assert.equal(e.posts().length, 0);
     }
-    const bis = '2026-05-01T12:50:00.000Z';
+    const until = '2026-05-01T12:50:00.000Z';
     for (const [i, part] of [{ projectId: '-' }, { roleId: '-' }, { from: '-' }].entries()) {
-      const body = assignBody({ eventId: uid(310 + i), projectId: projId, from: mainId, target: childId, roleId, bis, ...part });
+      const body = assignBody({ eventId: uid(310 + i), projectId: projId, from: mainId, target: childId, roleId, until, ...part });
       const e = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
       assert.equal(await runCli(['receive', body], e.deps), EXIT.FAIL);
       assert.equal(e.fsMutating.length, 0);
@@ -859,13 +859,13 @@ test('V2 / F33 / F58: duplicate replay resends the stored ledger reply verbatim 
 test('V3 / F57: ASSIGN crash around rename keeps membership and ledger atomic in a single write', async () => {
   const mainId = uid(1), childId = uid(2), projId = uid(3), roleId = uid(4);
   const startMs = Date.parse('2026-05-01T12:00:00.000Z');
-  const bis = new Date(startMs + 50 * MIN).toISOString();
+  const until = new Date(startMs + 50 * MIN).toISOString();
 
   // a) Crash before rename: nothing committed, retry succeeds once with both membership and ledger
   await withTempHome(async (tmp) => {
     const clock = { t: startMs };
     const evId = uid(340);
-    const assign = assignBody({ eventId: evId, projectId: projId, from: mainId, target: childId, roleId, mainHost: 'host-A', bis });
+    const assign = assignBody({ eventId: evId, projectId: projId, from: mainId, target: childId, roleId, mainHost: 'host-A', until });
     const eCrash = makeEnv(tmp, {
       routes: okPost(mainId),
       env: { FACTORY_SESSION_ID: childId },
@@ -899,7 +899,7 @@ test('V3 / F57: ASSIGN crash around rename keeps membership and ledger atomic in
   await withTempHome(async (tmp) => {
     const clock = { t: startMs };
     const evId = uid(341);
-    const assign = assignBody({ eventId: evId, projectId: projId, from: mainId, target: childId, roleId, mainHost: 'host-A', bis });
+    const assign = assignBody({ eventId: evId, projectId: projId, from: mainId, target: childId, roleId, mainHost: 'host-A', until });
     let sessionRenames = 0;
     const eCrash = makeEnv(tmp, {
       routes: okPost(mainId),
@@ -1153,7 +1153,7 @@ test('L2: several transport line feeds or carriage returns after the frame are c
   });
 });
 
-test('F61b: only the first ASSIGN text line carries projekt, mainHost and bis; later lines that look like fields are ignored', async () => {
+test('F61b: only the first ASSIGN text line carries project, mainHost and until; later lines that look like fields are ignored', async () => {
   const mainId = uid(1), childId = uid(2), projId = uid(3), roleId = uid(4);
   const laterLines = [
     'mainHost=comp-fake until=2099-01-01T00:00:00.000Z',
@@ -1338,14 +1338,14 @@ test('SEC-1: UNASSIGNED clears the membership only for a ref of an own outbox ev
 // Shared ids for the DR-1 cases below
 const mainId = uid(1), childId = uid(2), projP = uid(3), projQ = uid(4), roleR1 = uid(5), roleR2 = uid(6);
 const startMs = Date.parse('2026-05-01T12:00:00.000Z');
-const bis = '2026-05-01T12:50:00.000Z';
+const until = '2026-05-01T12:50:00.000Z';
 
 test('DR-1 a: Replay after a new assignment', async () => {
   await withTempHome(async (tmp) => {
     const clock = { t: startMs };
     const eA1 = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(800), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', bis,
+      eventId: uid(800), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', until,
     })], eA1.deps), EXIT.OK);
 
     const evId = uid(801);
@@ -1363,7 +1363,7 @@ test('DR-1 a: Replay after a new assignment', async () => {
 
     const eA2 = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(802), projectId: projP, from: mainId, target: childId, roleId: roleR2, projectName: 'Proj P', bis,
+      eventId: uid(802), projectId: projP, from: mainId, target: childId, roleId: roleR2, projectName: 'Proj P', until,
     })], eA2.deps), EXIT.OK);
     const membershipAfterA2 = (await eA2.readSession(childId)).membership;
     assert.equal(membershipAfterA2.roleId, roleR2);
@@ -1383,7 +1383,7 @@ test('DR-1 b: Earlier role, event still open', async () => {
     const clock = { t: startMs };
     const eA1 = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(810), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', bis,
+      eventId: uid(810), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', until,
     })], eA1.deps), EXIT.OK);
 
     const evId = uid(811);
@@ -1396,7 +1396,7 @@ test('DR-1 b: Earlier role, event still open', async () => {
 
     const eA2 = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(813), projectId: projP, from: mainId, target: childId, roleId: roleR2, projectName: 'Proj P', bis,
+      eventId: uid(813), projectId: projP, from: mainId, target: childId, roleId: roleR2, projectName: 'Proj P', until,
     })], eA2.deps), EXIT.OK);
     const membershipR2 = (await eA2.readSession(childId)).membership;
 
@@ -1415,7 +1415,7 @@ test('DR-1 c: Other project with the same role id', async () => {
     const clock = { t: startMs };
     const eA1 = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(820), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', bis,
+      eventId: uid(820), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', until,
     })], eA1.deps), EXIT.OK);
 
     const evId = uid(821);
@@ -1428,7 +1428,7 @@ test('DR-1 c: Other project with the same role id', async () => {
 
     const eA2 = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(823), projectId: projQ, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj Q', bis,
+      eventId: uid(823), projectId: projQ, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj Q', until,
     })], eA2.deps), EXIT.OK);
     const membershipQ = (await eA2.readSession(childId)).membership;
 
@@ -1447,7 +1447,7 @@ test('DR-1 d: Free message sent with wsr send', async () => {
     const clock = { t: startMs };
     const eAssign = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(830), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', bis,
+      eventId: uid(830), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', until,
     })], eAssign.deps), EXIT.OK);
     const membershipBefore = (await eAssign.readSession(childId)).membership;
 
@@ -1480,7 +1480,7 @@ test('DR-1 e: Already ended event of the current membership', async () => {
     const clock = { t: startMs };
     const eAssign = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(840), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', bis,
+      eventId: uid(840), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', until,
     })], eAssign.deps), EXIT.OK);
 
     const evId = uid(841);
@@ -1505,7 +1505,7 @@ test('DR-1 f: Unreadable stored header (missing header and garbage string)', asy
     const clock = { t: startMs };
     const eAssign = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(850), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', bis,
+      eventId: uid(850), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', until,
     })], eAssign.deps), EXIT.OK);
     const membershipBefore = (await eAssign.readSession(childId)).membership;
 
@@ -1531,7 +1531,7 @@ test('DR-1 g: Event of the current project and role addressed to another session
     const clock = { t: startMs }, thirdId = uid(9);
     const eAssign = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(860), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', bis,
+      eventId: uid(860), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', until,
     })], eAssign.deps), EXIT.OK);
     const membershipBefore = (await eAssign.readSession(childId)).membership;
 
@@ -1551,7 +1551,7 @@ test('R3-1: Event of another local session with the same project and role, refus
     const clock = { t: startMs }, otherId = uid(9);
     const eAssign = makeEnv(tmp, { routes: okPost(mainId), env: { FACTORY_SESSION_ID: childId }, clock });
     assert.equal(await runCli(['receive', assignBody({
-      eventId: uid(870), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', bis,
+      eventId: uid(870), projectId: projP, from: mainId, target: childId, roleId: roleR1, projectName: 'Proj P', until,
     })], eAssign.deps), EXIT.OK);
     const membershipBefore = (await eAssign.readSession(childId)).membership;
 

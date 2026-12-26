@@ -731,7 +731,7 @@ test('e2e F15 G5: team cancel in STARTING exits 7 with 0 HTTP writes and byte-id
   await withTempDir('wsr-g5-', async (home) => {
     const mainId = uid(50);
     const host = await createHost(home, { sessionId: mainId });
-    const { projectPath } = await startProject(host, { sessionId: mainId, title: 'Cancel Startet Project', computerId: COMP_A });
+    const { projectPath } = await startProject(host, { sessionId: mainId, title: 'Cancel Starting Project', computerId: COMP_A });
 
     let renameCount = 0;
     const rCrash = await host.run(
@@ -773,7 +773,7 @@ test('e2e F16 F71 A3 G6: crash after saving STARTING, team show UNCLEAR without 
   await withTempDir('wsr-g6-', async (home) => {
     const mainId = uid(60), childId2 = uid(62);
     const host = await createHost(home, { sessionId: mainId });
-    const { projectPath } = await startProject(host, { sessionId: mainId, title: 'Crash Startet Proj', computerId: COMP_A });
+    const { projectPath } = await startProject(host, { sessionId: mainId, title: 'Crash Starting Proj', computerId: COMP_A });
 
     let projRenames = 0;
     const rCrash = await host.run(
@@ -824,13 +824,13 @@ test('e2e F16 F71 A3 G6: crash after saving STARTING, team show UNCLEAR without 
     assert.equal(rCancel.httpWrites.length, 0);
     assert.deepEqual(await fsp.readFile(projectPath), bytesBefore);
 
-    // team drop on STARTING/UNCLEAR -> DISCARDED with "Start unklar", never "abgebrochen" or "läuft"
-    const rDropUnklar = await host.run(['team', 'drop', 'Migration']);
-    assert.equal(rDropUnklar.code, EXIT.OK);
-    assert.equal(rDropUnklar.httpWrites.length, 0);
-    assert.ok(rDropUnklar.out.includes('Start unklar'));
-    assert.equal(rDropUnklar.out.join('\n').toLowerCase().includes('abgebrochen'), false);
-    assert.equal(rDropUnklar.out.join('\n').toLowerCase().includes('läuft'), false);
+    // team drop on STARTING/UNCLEAR -> DISCARDED with "start unclear", never "abgebrochen" or "läuft"
+    const rDropUnclear = await host.run(['team', 'drop', 'Migration']);
+    assert.equal(rDropUnclear.code, EXIT.OK);
+    assert.equal(rDropUnclear.httpWrites.length, 0);
+    assert.ok(rDropUnclear.out.includes('start unclear'));
+    assert.equal(rDropUnclear.out.join('\n').toLowerCase().includes('abgebrochen'), false);
+    assert.equal(rDropUnclear.out.join('\n').toLowerCase().includes('läuft'), false);
     assert.equal((await readOnlyProject(host.stateDir)).data.slots[0].state, 'DISCARDED');
 
     // Template seat in MODEL_FAILED -> team drop -> DISCARDED with "continues running without a project; archive if no longer needed"
@@ -1613,9 +1613,9 @@ test('e2e F28 G18: ENOTFOUND is retried at +10 and +20 min and ends as FAILED(OF
 });
 
 // ===========================================================================
-// G19 (mutation probe, spec 304): Mutating e, sha, t, r, mainHost, bis fails
+// G19 (mutation probe, spec 304): Mutating e, sha, t, r, mainHost, until fails
 // ===========================================================================
-test('e2e mutation probe G19: mutating e, sha, t, r, mainHost or bis on real team add output is refused by child receive; unchanged text succeeds', async () => {
+test('e2e mutation probe G19: mutating e, sha, t, r, mainHost or until on real team add output is refused by child receive; unchanged text succeeds', async () => {
   const { EXIT } = await loadCli();
   await withTempDir('wsr-g19-main-', async (mainHome) => {
     const mainId = uid(190), childId = uid(191);
@@ -1643,10 +1643,10 @@ test('e2e mutation probe G19: mutating e, sha, t, r, mainHost or bis on real tea
       { label: 'mutated sha', text: realAssign.replace(`sha=${hdr.fields.sha}`, `sha=${'f'.repeat(16)}`), expectedExit: EXIT.FAIL, expectedPosts: 1, expectedNack: 'DAMAGED' },
       { label: 'mutated t (wrong target)', text: realAssign.replace(`t=${childId}`, `t=${uid(999)}`), expectedExit: EXIT.REJECTED, expectedPosts: 0, expectedNack: null },
       { label: 'mutated mainHost (not re-signed)', text: realAssign.replace(`mainHost=${COMP_A}`, 'mainHost=evil-host'), expectedExit: EXIT.FAIL, expectedPosts: 1, expectedNack: 'DAMAGED' },
-      { label: 'mutated bis (not re-signed)', text: realAssign.replace(/until=\S+/, 'until=2099-01-01T00:00:00.000Z'), expectedExit: EXIT.FAIL, expectedPosts: 1, expectedNack: 'DAMAGED' },
+      { label: 'mutated until (not re-signed)', text: realAssign.replace(/until=\S+/, 'until=2099-01-01T00:00:00.000Z'), expectedExit: EXIT.FAIL, expectedPosts: 1, expectedNack: 'DAMAGED' },
       { label: 'mutated r (absent)', text: realAssign.replace(`r=${hdr.fields.r}`, 'r=-'), expectedExit: EXIT.FAIL, expectedPosts: 1, expectedNack: 'UNASSIGNED' },
       { label: 'mutated mainHost (missing, re-signed)', text: resignBody(bodyText.replace(`mainHost=${COMP_A}`, 'wrongHost=bad')), expectedExit: EXIT.FAIL, expectedPosts: 1, expectedNack: 'UNASSIGNED' },
-      { label: 'mutated bis (expired <= now, re-signed)', text: resignBody(bodyText.replace(/until=\S+/, `until=${new Date(BASE_TIME).toISOString()}`)), expectedExit: EXIT.FAIL, expectedPosts: 1, expectedNack: 'UNASSIGNED' },
+      { label: 'mutated until (expired <= now, re-signed)', text: resignBody(bodyText.replace(/until=\S+/, `until=${new Date(BASE_TIME).toISOString()}`)), expectedExit: EXIT.FAIL, expectedPosts: 1, expectedNack: 'UNASSIGNED' },
     ];
 
     for (const mut of mutations) {
@@ -1812,7 +1812,7 @@ test('e2e full chain A1-A10 G20: start, template + existing team add, ASSIGN/WOR
     assert.notEqual(pWithQs.questions[0].questionId, pWithQs.questions[1].questionId);
     assert.deepEqual(pWithQs.questions.map((q) => q.childName), ['Migration', 'Telemetry Worker']);
 
-    // Step 8: Two answers with --source nutzer -> 1 ACK each -> CONFIRMED
+    // Step 8: Two answers with --source user -> 1 ACK each -> CONFIRMED
     for (const [idx, q] of pWithQs.questions.entries()) {
       const targetCid = idx === 0 ? child1Id : child2Id;
       let ansBody = null;

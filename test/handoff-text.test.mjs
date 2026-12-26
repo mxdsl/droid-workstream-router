@@ -98,7 +98,7 @@ function extractBodyText(postBodyText) {
   return { hdr, text: lines.slice(4).join('\n') };
 }
 
-function assertEveryHandoffStartHasKennwort(fileName, content) {
+function assertEveryHandoffStartHasPasscode(fileName, content) {
   const matches = [...content.matchAll(/`wsr\s+handoff\s+start\b([^`]*)`/g)];
   assert.ok(matches.length >= 1, `${fileName} must mention wsr handoff start`);
   for (const m of matches) {
@@ -169,7 +169,7 @@ test('child handoff S12a: commands/ws-handoff.md (A1) has frontmatter, no DROID_
   );
 
   // Every wsr handoff start in A1 carries --passcode
-  assertEveryHandoffStartHasKennwort('commands/ws-handoff.md', raw);
+  assertEveryHandoffStartHasPasscode('commands/ws-handoff.md', raw);
 });
 
 test('child handoff S12b: SKILL.md (A2) documents /ws-handoff, ask/new/abort/start commands with --passcode, and child handoff rules', async () => {
@@ -181,7 +181,7 @@ test('child handoff S12b: SKILL.md (A2) documents /ws-handoff, ask/new/abort/sta
   assert.ok(body.includes('wsr handoff ask'), 'SKILL.md must document wsr handoff ask');
   assert.ok(body.includes('wsr handoff new'), 'SKILL.md must document wsr handoff new');
   assert.ok(body.includes('wsr handoff abort'), 'SKILL.md must document wsr handoff abort');
-  assertEveryHandoffStartHasKennwort('SKILL.md', raw);
+  assertEveryHandoffStartHasPasscode('SKILL.md', raw);
 
   assert.ok(body.includes('passcode='), 'SKILL.md child section must mention passcode=');
   assert.ok(body.includes('wsr archive-self'), 'SKILL.md child section must mention wsr archive-self');

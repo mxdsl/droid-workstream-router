@@ -460,7 +460,7 @@ test('1b. handleSlotReply ACK on non-ACTIVE, mismatched, or missing seat -> DISC
 
     const cases = [
       {
-        label: 'seat-non-aktiv',
+        label: 'seat-non-active',
         slots: [{
           roleId,
           name: 'Builder',
@@ -1223,7 +1223,7 @@ test('6. stale runHandoffNew after handoff moved to SWITCHED throws HANDOFF_CONT
     const fromId = uid(113);
     const succId = uid(114);
     const handoffId = uid(115);
-    const anfrageEvId = uid(116);
+    const requestEvId = uid(116);
     const model = 'model-orch';
 
     const cases = [
@@ -1247,7 +1247,7 @@ test('6. stale runHandoffNew after handoff moved to SWITCHED throws HANDOFF_CONT
           request: {
             passcode: 'kw1234',
             from: fromId,
-            eventId: anfrageEvId,
+            eventId: requestEvId,
             at: new Date(T0).toISOString(),
             beforeStart: [],
             openAtStart: [],

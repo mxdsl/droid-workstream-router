@@ -9,7 +9,7 @@ import { RestError, createRest } from '../workstream-router/bin/rest.mjs';
 import { handoffConfirmCommand } from '../workstream-router/bin/handoff.mjs';
 import { FORMAT_VERSION, STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { buildMessage, buildReply, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import { OS_LOCK } from './helpers/platform.mjs';
 import { reuseSetup } from './helpers/reuse-setup.mjs';
 import { assertStateInTemp, normPath } from '../test-helpers/state-paths.mjs';
@@ -178,7 +178,7 @@ async function driveHandoff(ws, {
 
   const recFile = path.join(ws.workDir, `rec-${++msgSeq}.json`);
   await fsp.writeFile(recFile, JSON.stringify(rec, null, 2), 'utf8');
-  const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+  const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
   const eH = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
   assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eH.deps);
   assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eH.deps), eH.err, 'handoff start');
@@ -231,7 +231,7 @@ async function driveHandoff(ws, {
 
 test('handoff S4a: free successor stores handoff OFFER and handoffSeq, sends 1 ACK, prints project/role/waiting without record content, replays exact ACK bytes on duplicate eventId', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
-    const rec = makeValidRecord({ task: 'SECRET_AUFTRAG_S4', work_state_ref: 'SECRET_REF_S4' });
+    const rec = makeValidRecord({ task: 'SECRET_TASK_S4', work_state_ref: 'SECRET_REF_S4' });
     const ctx = await driveHandoff(ws, { phase: 'OFFER', rec });
     const { routes, proj, seat, mainId, succId, handoffId, until, offerBody, offerEventId, offerAckBody, rOffer, clock } = ctx;
 
@@ -248,7 +248,7 @@ test('handoff S4a: free successor stores handoff OFFER and handoffSeq, sends 1 A
     assert.equal(outAll.includes('waiting for the handoff record'), true, `expected waiting line in stdout: ${outAll}`);
     assert.equal(outAll.includes(proj.name) || outAll.includes(proj.projectId), true, `expected project in stdout: ${outAll}`);
     assert.equal(outAll.includes(seat.roleId) || outAll.includes(seat.roleId.slice(0, 8)), true, `expected role in stdout: ${outAll}`);
-    assert.equal(outAll.includes('SECRET_AUFTRAG_S4'), false);
+    assert.equal(outAll.includes('SECRET_TASK_S4'), false);
     assert.equal(outAll.includes('SECRET_REF_S4'), false);
 
     // Session state
@@ -283,17 +283,17 @@ test('handoff S4b: busy successor rejects HANDOFF with NACK OCCUPIED (membership
     { id: succId, title: 'Succ', computerId: COMP_SUCC },
     { id: otherMainId, title: 'ProjB', computerId: COMP_MAIN },
   ]);
-  const bis = new Date(T0 + 50 * MIN).toISOString();
-  const makeOffer = (evId, p, r, f, hId, nr = 1) => buildMessage({
+  const until = new Date(T0 + 50 * MIN).toISOString();
+  const makeOffer = (evId, p, r, f, hId, seq = 1) => buildMessage({
     typ: 'HANDOFF', eventId: evId, projectId: p, from: f, target: succId, roleId: r, name: 'Proj',
-    text: `project=Proj mainHost=${COMP_MAIN} until=${bis} handoff=${hId} seq=${nr}`,
+    text: `project=Proj mainHost=${COMP_MAIN} until=${until} handoff=${hId} seq=${seq}`,
   }).body;
 
   // 1) Active membership -> NACK OCCUPIED
   await withTempWorkspace(async (ws) => {
     const assign = buildMessage({
       typ: 'ASSIGN', eventId: uid(401), projectId: projA, from: mainId, target: succId, roleId: roleA, name: 'ProjA',
-      text: `project=ProjA mainHost=${COMP_MAIN} until=${bis}`,
+      text: `project=ProjA mainHost=${COMP_MAIN} until=${until}`,
     }).body;
     const rA = await deliverText(ws.succHome, ws.workDir, succId, assign, { routes });
     assert.equal(rA.code, EXIT.OK);
@@ -339,25 +339,25 @@ test('handoff S4b: busy successor rejects HANDOFF with NACK OCCUPIED (membership
   });
 });
 
-test('handoff S4c: expired bis or malformed HANDOFF first line gets NACK UNASSIGNED without state change', { timeout: CASE_MS }, async () => {
+test('handoff S4c: expired until or malformed HANDOFF first line gets NACK UNASSIGNED without state change', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const mainId = uid(1), succId = uid(3), projId = uid(20), roleId = uid(21), hId = uid(22);
     const routes = makeSessionRoutes([
       { id: mainId, title: 'Main', computerId: COMP_MAIN },
       { id: succId, title: 'Succ', computerId: COMP_SUCC },
     ]);
-    const pastBis = new Date(T0 - 1000).toISOString();
-    const equalBis = new Date(T0).toISOString();
-    const futureBis = new Date(T0 + 50 * MIN).toISOString();
+    const pastUntil = new Date(T0 - 1000).toISOString();
+    const equalUntil = new Date(T0).toISOString();
+    const futureUntil = new Date(T0 + 50 * MIN).toISOString();
 
     const badTexts = [
-      ['bis in past', `project=Main mainHost=${COMP_MAIN} until=${pastBis} handoff=${hId} seq=1`],
-      ['bis equal to now', `project=Main mainHost=${COMP_MAIN} until=${equalBis} handoff=${hId} seq=1`],
-      ['nr is 0', `project=Main mainHost=${COMP_MAIN} until=${futureBis} handoff=${hId} seq=0`],
-      ['nr is negative', `project=Main mainHost=${COMP_MAIN} until=${futureBis} handoff=${hId} seq=-2`],
-      ['nr non-integer', `project=Main mainHost=${COMP_MAIN} until=${futureBis} handoff=${hId} seq=1.5`],
-      ['missing handoff', `project=Main mainHost=${COMP_MAIN} until=${futureBis} seq=1`],
-      ['missing mainHost', `project=Main until=${futureBis} handoff=${hId} seq=1`],
+      ['until in past', `project=Main mainHost=${COMP_MAIN} until=${pastUntil} handoff=${hId} seq=1`],
+      ['until equal to now', `project=Main mainHost=${COMP_MAIN} until=${equalUntil} handoff=${hId} seq=1`],
+      ['seq is 0', `project=Main mainHost=${COMP_MAIN} until=${futureUntil} handoff=${hId} seq=0`],
+      ['seq is negative', `project=Main mainHost=${COMP_MAIN} until=${futureUntil} handoff=${hId} seq=-2`],
+      ['seq non-integer', `project=Main mainHost=${COMP_MAIN} until=${futureUntil} handoff=${hId} seq=1.5`],
+      ['missing handoff', `project=Main mainHost=${COMP_MAIN} until=${futureUntil} seq=1`],
+      ['missing mainHost', `project=Main until=${futureUntil} handoff=${hId} seq=1`],
     ];
 
     for (let i = 0; i < badTexts.length; i += 1) {
@@ -375,7 +375,7 @@ test('handoff S4c: expired bis or malformed HANDOFF first line gets NACK UNASSIG
   });
 });
 
-test('handoff S4d: nr <= handoffSeq gives NACK STALE unchanged while live, after expiry removal, and after NACK HANDOFF_DISCARDED removal (R2 K7, M-nr-reset, M-stale-accept)', { timeout: CASE_MS }, async () => {
+test('handoff S4d: seq <= handoffSeq gives NACK STALE unchanged while live, after expiry removal, and after NACK HANDOFF_DISCARDED removal (R2 K7, M-seq-reset, M-stale-accept)', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const mainId = uid(1), succId = uid(3), projId = uid(20), roleId = uid(21);
     const clock = { t: T0 };
@@ -383,9 +383,9 @@ test('handoff S4d: nr <= handoffSeq gives NACK STALE unchanged while live, after
       { id: mainId, title: 'Main', computerId: COMP_MAIN },
       { id: succId, title: 'Succ', computerId: COMP_SUCC },
     ]);
-    const mkOffer = (evId, hId, nr, bisMs) => buildMessage({
+    const mkOffer = (evId, hId, seq, untilMs) => buildMessage({
       typ: 'HANDOFF', eventId: evId, projectId: projId, from: mainId, target: succId, roleId, name: 'Main',
-      text: `project=Main mainHost=${COMP_MAIN} until=${new Date(bisMs).toISOString()} handoff=${hId} seq=${nr}`,
+      text: `project=Main mainHost=${COMP_MAIN} until=${new Date(untilMs).toISOString()} handoff=${hId} seq=${seq}`,
     }).body;
 
     // Accept seq=2
@@ -395,8 +395,8 @@ test('handoff S4d: nr <= handoffSeq gives NACK STALE unchanged while live, after
     const rawLive = await fsp.readFile(sf);
 
     // While live: seq=2 and seq=1 (unseen eventIds) -> NACK STALE, session byte-identical
-    for (const [evId, hId, nr] of [[uid(602), uid(702), 2], [uid(603), uid(703), 1]]) {
-      const r = await deliverText(ws.succHome, ws.workDir, succId, mkOffer(evId, hId, nr, T0 + 50 * MIN), { routes, clock });
+    for (const [evId, hId, seq] of [[uid(602), uid(702), 2], [uid(603), uid(703), 1]]) {
+      const r = await deliverText(ws.succHome, ws.workDir, succId, mkOffer(evId, hId, seq, T0 + 50 * MIN), { routes, clock });
       assert.equal(r.code, EXIT.FAIL);
       const nack = extractBodyText(r.posts().find((p) => p.path === msgsPath(mainId)).body.text);
       assert.equal(nack.hdr.typ, 'NACK');
@@ -404,19 +404,19 @@ test('handoff S4d: nr <= handoffSeq gives NACK STALE unchanged while live, after
       assert.deepEqual(await fsp.readFile(sf), rawLive);
     }
 
-    // Expire handoff (past bis + 10 min = T0 + 61 min) and trigger a session write via a free MSG so expired handoff is removed
+    // Expire handoff (past until + 10 min = T0 + 61 min) and trigger a session write via a free MSG so expired handoff is removed
     clock.t = T0 + 61 * MIN;
     const freeMsg = buildMessage({ typ: 'MSG', eventId: uid(604), from: mainId, target: succId, name: 'Main', text: 'ping' }).body;
     const rPing = await deliverText(ws.succHome, ws.workDir, succId, freeMsg, { routes, clock });
     assert.equal(rPing.code, EXIT.OK);
     const sessAfterExp = await readJson(sf);
     assert.equal(sessAfterExp.handoff ?? null, null, 'expired handoff must be removed on next write');
-    assert.equal(sessAfterExp.handoffSeq?.[`${projId}/${roleId}`], 2, 'handoffSeq must persist after expiry removal (M-nr-reset)');
+    assert.equal(sessAfterExp.handoffSeq?.[`${projId}/${roleId}`], 2, 'handoffSeq must persist after expiry removal (M-seq-reset)');
 
     // Still rejects seq=2 and seq=1 with NACK STALE (M-stale-accept)
     const rawAfterExp = await fsp.readFile(sf);
-    for (const [evId, hId, nr] of [[uid(605), uid(705), 2], [uid(606), uid(706), 1]]) {
-      const r = await deliverText(ws.succHome, ws.workDir, succId, mkOffer(evId, hId, nr, clock.t + 50 * MIN), { routes, clock });
+    for (const [evId, hId, seq] of [[uid(605), uid(705), 2], [uid(606), uid(706), 1]]) {
+      const r = await deliverText(ws.succHome, ws.workDir, succId, mkOffer(evId, hId, seq, clock.t + 50 * MIN), { routes, clock });
       assert.equal(r.code, EXIT.FAIL);
       const nack = extractBodyText(r.posts().find((p) => p.path === msgsPath(mainId)).body.text);
       assert.equal(nack.hdr.typ, 'NACK');
@@ -448,26 +448,26 @@ test('handoff S4d: nr <= handoffSeq gives NACK STALE unchanged while live, after
   });
 });
 
-test('handoff S4e: higher nr of the same role replaces handoff in OFFER, RECORD, and CONFIRMED', { timeout: CASE_MS }, async () => {
+test('handoff S4e: higher seq of the same role replaces handoff in OFFER, RECORD, and CONFIRMED', { timeout: CASE_MS }, async () => {
   for (const startPhase of ['OFFER', 'RECORD', 'CONFIRMED']) {
     await withTempWorkspace(async (ws) => {
       const ctx = await driveHandoff(ws, { phase: startPhase });
       const { routes, proj, seat, mainId, succId, clock } = ctx;
       const newHId = uid(750);
-      const newBis = new Date(clock.t + 50 * MIN).toISOString();
-      const offerNr2 = buildMessage({
+      const newUntil = new Date(clock.t + 50 * MIN).toISOString();
+      const offerSeq2 = buildMessage({
         typ: 'HANDOFF', eventId: uid(751), projectId: proj.projectId, from: mainId, target: succId, roleId: seat.roleId, name: proj.name,
-        text: `project=${proj.name} mainHost=${COMP_MAIN} until=${newBis} handoff=${newHId} seq=2`,
+        text: `project=${proj.name} mainHost=${COMP_MAIN} until=${newUntil} handoff=${newHId} seq=2`,
       }).body;
 
-      const r = await deliverText(ws.succHome, ws.workDir, succId, offerNr2, { routes, clock, uuidStart: 760 });
-      assert.equal(r.code, EXIT.OK, `${startPhase}: higher nr must be accepted: ${JSON.stringify(r.err)}`);
+      const r = await deliverText(ws.succHome, ws.workDir, succId, offerSeq2, { routes, clock, uuidStart: 760 });
+      assert.equal(r.code, EXIT.OK, `${startPhase}: higher seq must be accepted: ${JSON.stringify(r.err)}`);
       const ack = extractBodyText(r.posts().find((p) => p.path === msgsPath(mainId)).body.text);
       assert.equal(ack.hdr.typ, 'ACK');
 
       const sess = await readJson(sessFilePath(ws.succHome, succId));
       assert.equal(sess.handoff.handoffId, newHId, `${startPhase}: handoffId must be replaced`);
-      assert.equal(sess.handoff.seq, 2, `${startPhase}: nr must be updated to 2`);
+      assert.equal(sess.handoff.seq, 2, `${startPhase}: seq must be updated to 2`);
       assert.equal(sess.handoff.phase, 'OFFER', `${startPhase}: phase must reset to OFFER`);
       assert.equal(sess.handoff.record ?? null, null, `${startPhase}: old record must not carry over`);
       assert.equal(sess.handoffSeq?.[`${proj.projectId}/${seat.roleId}`], 2);
@@ -654,12 +654,12 @@ test('handoff S5a: matching HANDOFF_DATA enters RECORD with ACK and exact hint l
     assert.equal(sess.membership ?? null, null, 'HANDOFF_DATA must not grant membership');
     assert.equal(sess.handoff.phase, 'RECORD');
     assert.equal(sess.handoff.record.work_state_ref, 'branch:feat/role-handoff');
-    const rawDatensatz = await fsp.readFile(sf);
+    const rawRecord = await fsp.readFile(sf);
 
     // Second HANDOFF_DATA with a different eventId -> NACK UNASSIGNED, stored record unchanged
     const rec2 = {
       ...sess.handoff.record,
-      task: 'MODIFIED_AUFTRAG',
+      task: 'MODIFIED_TASK',
     };
     const data2 = buildMessage({
       typ: 'HANDOFF_DATA', eventId: uid(801), projectId: proj.projectId, from: mainId, target: succId, roleId: seat.roleId, name: proj.name,
@@ -670,7 +670,7 @@ test('handoff S5a: matching HANDOFF_DATA enters RECORD with ACK and exact hint l
     const nack = extractBodyText(rSecond.posts().find((p) => p.path === msgsPath(mainId)).body.text);
     assert.equal(nack.hdr.typ, 'NACK');
     assert.equal(nack.text.trim(), 'reason=UNASSIGNED');
-    assert.deepEqual(await fsp.readFile(sf), rawDatensatz);
+    assert.deepEqual(await fsp.readFile(sf), rawRecord);
 
     // Move to CONFIRMED, then replay original HANDOFF_DATA (same eventId) -> stored ACK bytes
     const eConf = makeEnv(ws.succHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 820 });
@@ -713,13 +713,13 @@ test('handoff S5b: mismatched, invalid, or oversized HANDOFF_DATA gets NACK UNAS
       ['wrong handoff_id in record', mkData(uid(851), { recObj: { ...goodRec, handoff_id: uid(899) } }), mainId],
       ['wrong sender f', mkData(uid(852), { f: foreignId }), foreignId],
       ['wrong projectId p', mkData(uid(853), { p: uid(898) }), mainId],
-      ['wrong projekt in record', mkData(uid(854), { recObj: { ...goodRec, project: uid(898) } }), mainId],
-      ['wrong nr in first line', mkData(uid(855), { firstLine: `handoff=${handoffId} seq=2` }), mainId],
-      ['wrong nr in record', mkData(uid(856), { recObj: { ...goodRec, seq: 2 } }), mainId],
-      ['wrong nachfolger in record', mkData(uid(857), { recObj: { ...goodRec, successor: uid(897) } }), mainId],
-      ['wrong rolle in record', mkData(uid(858), { recObj: { ...goodRec, role: uid(896) } }), mainId],
-      ['invalid D1 empty auftrag', mkData(uid(859), { recObj: { ...goodRec, task: '   ' } }), mainId],
-      ['invalid D1 auftrag > 1000 bytes', mkData(uid(860), { recObj: { ...goodRec, task: 'x'.repeat(1001) } }), mainId],
+      ['wrong project in record', mkData(uid(854), { recObj: { ...goodRec, project: uid(898) } }), mainId],
+      ['wrong seq in first line', mkData(uid(855), { firstLine: `handoff=${handoffId} seq=2` }), mainId],
+      ['wrong seq in record', mkData(uid(856), { recObj: { ...goodRec, seq: 2 } }), mainId],
+      ['wrong successor in record', mkData(uid(857), { recObj: { ...goodRec, successor: uid(897) } }), mainId],
+      ['wrong role in record', mkData(uid(858), { recObj: { ...goodRec, role: uid(896) } }), mainId],
+      ['invalid D1 empty task', mkData(uid(859), { recObj: { ...goodRec, task: '   ' } }), mainId],
+      ['invalid D1 task > 1000 bytes', mkData(uid(860), { recObj: { ...goodRec, task: 'x'.repeat(1001) } }), mainId],
       ['oversized > 48000 bytes', mkData(uid(861), { recObj: bigRec }), mainId],
     ];
 
@@ -759,7 +759,7 @@ test('handoff S5c: WORK to successor in OFFER or RECORD gets NACK UNASSIGNED wit
   }
 });
 
-test('handoff S5d: main H3 — second ACK on HANDOFF sends no second HANDOFF_DATA; ACK at/after bis sets DISCARDED(DEADLINE) with 0 POST; late NACK on confirmed HANDOFF_DATA is log only; foreign f leaves project byte-identical', { timeout: CASE_MS }, async () => {
+test('handoff S5d: main H3 — second ACK on HANDOFF sends no second HANDOFF_DATA; ACK at/after until sets DISCARDED(DEADLINE) with 0 POST; late NACK on confirmed HANDOFF_DATA is log only; foreign f leaves project byte-identical', { timeout: CASE_MS }, async () => {
   // 1) Second ACK on HANDOFF -> no second HANDOFF_DATA (M-data-twice), late NACK on confirmed HANDOFF_DATA -> log only, foreign f -> byte-identical (M-foreign-reply)
   await withTempWorkspace(async (ws) => {
     const ctx = await driveHandoff(ws, { phase: 'START' });
@@ -808,19 +808,19 @@ test('handoff S5d: main H3 — second ACK on HANDOFF sends no second HANDOFF_DAT
     assert.equal(dEv.log.length, 2, 'late NACK must still be logged');
   });
 
-  // 2) ACK at/after bis -> DISCARDED(DEADLINE) with 0 POST (test directly against H3 without T1 masking M-ack-after-bis, and also with normal due pass)
+  // 2) ACK at/after until -> DISCARDED(DEADLINE) with 0 POST (test directly against H3 without T1 masking M-ack-after-until, and also with normal due pass)
   for (const stubDue of [true, false]) {
     await withTempWorkspace(async (ws) => {
       const clock = { t: T0 };
       const ctx = await driveHandoff(ws, { phase: 'START', clock });
       const { routes, projFile, mainId, succId, offerEventId } = ctx;
-      clock.t = T0 + 50 * MIN; // exactly at bis
+      clock.t = T0 + 50 * MIN; // exactly at until
       const ackOffer = buildReply({ typ: 'ACK', ref: offerEventId, from: succId, target: mainId });
       const r = await deliverText(ws.mainHome, ws.workDir, mainId, ackOffer, {
         routes, clock, uuidStart: 660,
         extraDeps: stubDue ? { processDueSlots: async () => [] } : {},
       });
-      assert.equal(r.posts().length, 0, `stubDue=${stubDue}: ACK at bis must send 0 POST (M-ack-after-bis)`);
+      assert.equal(r.posts().length, 0, `stubDue=${stubDue}: ACK at until must send 0 POST (M-ack-after-until)`);
       const pAfter = await readJson(projFile);
       assert.equal(pAfter.handoffs[0].state, 'DISCARDED', `stubDue=${stubDue}: handoff must become DISCARDED`);
       assert.equal(pAfter.handoffs[0].reason, 'DEADLINE', `stubDue=${stubDue}: reason must be DEADLINE`);
@@ -1216,7 +1216,7 @@ test('handoff S6c: N4 replies to HANDOFF_OK — ACK writes session before outbox
 });
 
 test('handoff S6d: ACK or NACK for a replaced or removed handoff updates only outbox, never grants membership or clears other reservation/membership (M-member-foreign)', { timeout: CASE_MS }, async () => {
-  // 1) Replaced handoff: h1 in CONFIRMED (ok=[E1]), then h2 (nr=2) replaces handoff -> ACK/NACK for E1 leaves h2 intact and no membership
+  // 1) Replaced handoff: h1 in CONFIRMED (ok=[E1]), then h2 (seq=2) replaces handoff -> ACK/NACK for E1 leaves h2 intact and no membership
   await withTempWorkspace(async (ws) => {
     const ctx = await driveHandoff(ws, { phase: 'CONFIRMED' });
     const { routes, proj, seat, mainId, succId, okEventId, clock } = ctx;
@@ -1317,7 +1317,7 @@ test('handoff S6e: WORK or ANSWER from main in CONFIRMED sets membership and acc
   });
 });
 
-test('handoff S6f: confirm after HANDOFF_OK ends without decisive reply creates E2; NACK DAMAGED on E1 then deadline end -> confirm creates E2, ACK on E2 grants membership (R3, M-confirm-besch)', { timeout: CASE_MS }, async () => {
+test('handoff S6f: confirm after HANDOFF_OK ends without decisive reply creates E2; NACK DAMAGED on E1 then deadline end -> confirm creates E2, ACK on E2 grants membership (R3, M-confirm-damaged)', { timeout: CASE_MS }, async () => {
   // 1) Plain deadline end without any reply -> confirm creates E2
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
@@ -1347,18 +1347,18 @@ test('handoff S6f: confirm after HANDOFF_OK ends without decisive reply creates 
     assert.deepEqual(sess.handoff.ok, [okEventId, e2Id]);
   });
 
-  // 2) NACK DAMAGED on E1, then deadline end -> confirm creates E2, ACK on E2 grants membership (R3, M-confirm-besch)
+  // 2) NACK DAMAGED on E1, then deadline end -> confirm creates E2, ACK on E2 grants membership (R3, M-confirm-damaged)
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const ctx = await driveHandoff(ws, { phase: 'CONFIRMED', clock });
     const { routes, mainId, succId, handoffId, okEventId } = ctx;
 
-    const nackBesch = buildReply({ typ: 'NACK', ref: okEventId, from: mainId, target: succId, reason: 'DAMAGED' });
-    const rBesch = await deliverText(ws.succHome, ws.workDir, succId, nackBesch, { routes, clock, uuidStart: 940 });
-    assert.equal(rBesch.code, EXIT.PENDING, 'NACK DAMAGED keeps E1 open');
-    const e1AfterBesch = await readJson(outboxFilePath(ws.succHome, okEventId));
-    assert.equal(e1AfterBesch.endState, null);
-    assert.equal(e1AfterBesch.log.some((x) => x.typ === 'NACK' && x.reason === 'DAMAGED'), true);
+    const nackDamaged = buildReply({ typ: 'NACK', ref: okEventId, from: mainId, target: succId, reason: 'DAMAGED' });
+    const rDamaged = await deliverText(ws.succHome, ws.workDir, succId, nackDamaged, { routes, clock, uuidStart: 940 });
+    assert.equal(rDamaged.code, EXIT.PENDING, 'NACK DAMAGED keeps E1 open');
+    const e1AfterDamaged = await readJson(outboxFilePath(ws.succHome, okEventId));
+    assert.equal(e1AfterDamaged.endState, null);
+    assert.equal(e1AfterDamaged.log.some((x) => x.typ === 'NACK' && x.reason === 'DAMAGED'), true);
 
     clock.t = T0 + 65 * MIN;
     const eTick = makeEnv(ws.succHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 950 });
@@ -1377,7 +1377,7 @@ test('handoff S6f: confirm after HANDOFF_OK ends without decisive reply creates 
 
     const eConf2 = makeEnv(ws.succHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 960 });
     assertCmdAccepted(await runCli(['handoff', 'confirm', handoffId.slice(0, 8)], eConf2.deps), eConf2.err, 'confirm E2 after DAMAGED');
-    assert.equal(eConf2.posts().length, 1, 'NACK DAMAGED must not block creating E2 (M-confirm-besch)');
+    assert.equal(eConf2.posts().length, 1, 'NACK DAMAGED must not block creating E2 (M-confirm-damaged)');
     const e2Id = extractBodyText(eConf2.posts()[0].body.text).hdr.eventId;
     assert.notEqual(e2Id, okEventId);
     assert.deepEqual((await readJson(sessFilePath(ws.succHome, succId))).handoff.ok, [okEventId, e2Id]);
@@ -1464,7 +1464,7 @@ test('handoff S14b: lock breakpoint race — handoff appearing between pre-check
     ]),
     [`DELETE ${sessPath(succId)}`]: { status: 200, json: { ok: true } },
   };
-  const liveUebergabe = {
+  const liveHandoff = {
     handoffId: uid(810), seq: 1, projectId: projId, roleId,
     mainSessionId: mainId, mainHost: COMP_MAIN, projectName: 'MainProj',
     until: new Date(T0 + 50 * MIN).toISOString(), phase: 'OFFER', record: null, ok: [],
@@ -1502,7 +1502,7 @@ test('handoff S14b: lock breakpoint race — handoff appearing between pre-check
             if (!fired && normPath(p) === normPath(locksPath)) {
               fired = true;
               const cur = fs.existsSync(sf) ? await readJson(sf) : { formatVersion: FORMAT_VERSION, membership: null, ledger: {} };
-              cur.handoff = liveUebergabe;
+              cur.handoff = liveHandoff;
               await fsp.mkdir(path.dirname(sf), { recursive: true });
               await fsp.writeFile(sf, `${JSON.stringify(cur, null, 2)}\n`, 'utf8');
             }
@@ -1520,14 +1520,14 @@ test('handoff S14b: lock breakpoint race — handoff appearing between pre-check
   }
 });
 
-test('handoff S14c: after bis + 10 min in OFFER and RECORD reservation expires (commands, ASSIGN, uninstall work; late HANDOFF_DATA -> UNASSIGNED; handoffSeq stays); CONFIRMED never expires (M-reserve-expire-confirmed)', { timeout: CASE_MS }, async () => {
-  // 1) OFFER and RECORD expire after bis + 10 min
+test('handoff S14c: after until + 10 min in OFFER and RECORD reservation expires (commands, ASSIGN, uninstall work; late HANDOFF_DATA -> UNASSIGNED; handoffSeq stays); CONFIRMED never expires (M-reserve-expire-confirmed)', { timeout: CASE_MS }, async () => {
+  // 1) OFFER and RECORD expire after until + 10 min
   for (const phase of ['OFFER', 'RECORD']) {
     await withTempWorkspace(async (ws) => {
       const clock = { t: T0 };
       const ctx = await driveHandoff(ws, { phase, clock });
       const { routes, proj, seat, mainId, childId, succId, handoffId } = ctx;
-      clock.t = T0 + 60 * MIN + 1000; // past bis (50 min) + 10 min
+      clock.t = T0 + 60 * MIN + 1000; // past until (50 min) + 10 min
 
       // Late HANDOFF_DATA -> UNASSIGNED
       const lateData = buildMessage({
@@ -1574,12 +1574,12 @@ test('handoff S14c: after bis + 10 min in OFFER and RECORD reservation expires (
     });
   }
 
-  // 2) CONFIRMED never expires even hours past bis + 10 min (M-reserve-expire-confirmed)
+  // 2) CONFIRMED never expires even hours past until + 10 min (M-reserve-expire-confirmed)
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const ctx = await driveHandoff(ws, { phase: 'CONFIRMED', clock });
     const { routes, mainId, succId } = ctx;
-    clock.t = T0 + 240 * MIN; // 4 hours later, far past bis + 10 min
+    clock.t = T0 + 240 * MIN; // 4 hours later, far past until + 10 min
 
     for (const argv of [['start'], ['question', 'Still blocked'], ['detach'], ['archive-self']]) {
       const e = makeEnv(ws.succHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock });

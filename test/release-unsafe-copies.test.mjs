@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { buildReply, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import { reuseSetup } from './helpers/reuse-setup.mjs';
 import { readJson, writeJson } from '../test-helpers/json-files.mjs';
 import { assertStateInTemp } from '../test-helpers/state-paths.mjs';
@@ -186,7 +186,7 @@ async function switchWithOpenCopy(ws, { extraSessions = [], addOpenAnswer = fals
       );
       assert.equal(rAskAck.code, EXIT.OK, JSON.stringify(rAskAck.err));
     } else {
-      kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+      kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
     }
     const eH = makeEnv(ws.mainHome, { routes: watchedRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
     assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eH.deps);

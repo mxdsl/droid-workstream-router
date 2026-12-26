@@ -480,7 +480,7 @@ test('template path end-to-end: exact start POST, waiting assignment, PATCH, CHE
       assert.equal(startBody.brief.includes(proj.projectId), false);
       assert.equal(startBody.brief.includes(COMP_A), false);
 
-      // Seat record & ASSIGN bis (+50min from same clock reading as ATTEMPT(1).at)
+      // Seat record & ASSIGN until (+50min from same clock reading as ATTEMPT(1).at)
       assert.equal(seat.state, 'ASSIGNING');
       assert.equal(seat.sessionId, childId);
       assert.equal(seat.hostComputerId, COMP_A);
@@ -495,8 +495,8 @@ test('template path end-to-end: exact start POST, waiting assignment, PATCH, CHE
       assert.equal(diskStatesBeforePost.length, 1);
       assert.equal(diskStatesBeforePost[0].seatState, 'ASSIGNING');
       assert.equal(diskStatesBeforePost[0].evState, 'ATTEMPT');
-      const expectedBis = new Date(Date.parse(assignEv.attempts[0].at) + 50 * MIN).toISOString();
-      assert.ok(assignBody.includes(`project=Project Alpha mainHost=${COMP_A} until=${expectedBis}`));
+      const expectedUntil = new Date(Date.parse(assignEv.attempts[0].at) + 50 * MIN).toISOString();
+      assert.ok(assignBody.includes(`project=Project Alpha mainHost=${COMP_A} until=${expectedUntil}`));
       assert.equal(eAdd.out[0], `team add: seat ${slot8} ASSIGNING session=${childId} name="Backend Dev"`);
 
       // wsr status lists open slot event with expiry
@@ -873,7 +873,7 @@ test('unclear start (timeout, 500, 201 without sessionId) -> UNCLEAR exit 3 with
 // ---------------------------------------------------------------------------
 // 10. Redaction on start POST, CHECK, ASSIGN, planned WORK, NACK(OCCUPIED) + required io.redact
 // ---------------------------------------------------------------------------
-test('redaction: API key in project title and sender name never appears in start POST, CHECK, ASSIGN, planned WORK, or NACK(OCCUPIED); stored name stays raw; real mainHost and bis preserved; the child refuses the same ASSIGN at its real bis', async () => {
+test('redaction: API key in project title and sender name never appears in start POST, CHECK, ASSIGN, planned WORK, or NACK(OCCUPIED); stored name stays raw; real mainHost and until preserved; the child refuses the same ASSIGN at its real until', async () => {
   await withTempHome(async (main1Home) => {
     await withTempHome(async (main2Home) => {
       await withTempHome(async (childHome) => {
@@ -911,17 +911,17 @@ test('redaction: API key in project title and sender name never appears in start
         const storedProj = await readOnlyProject(dir1);
         assert.equal(storedProj.name, secretName);
         assert.equal(storedProj.slots[0].name, secretRole);
-        const bisMatch = /until=(\S+)/.exec(assign1);
-        assert.ok(bisMatch);
-        const realBis = bisMatch[1];
-        assert.equal(realBis, new Date(clock.t + 50 * MIN).toISOString());
-        const bisMs = Date.parse(realBis);
+        const untilMatch = /until=(\S+)/.exec(assign1);
+        assert.ok(untilMatch);
+        const realUntil = untilMatch[1];
+        assert.equal(realUntil, new Date(clock.t + 50 * MIN).toISOString());
+        const untilMs = Date.parse(realUntil);
 
-        // Fresh child refuses the same ASSIGN at its exact real bis instant
+        // Fresh child refuses the same ASSIGN at its exact real until instant
         await withTempHome(async (expiredChildHome) => {
           let expiredNack = null;
           const ecExpired = makeEnv(expiredChildHome, {
-            clock: { t: bisMs }, env: { FACTORY_SESSION_ID: childId },
+            clock: { t: untilMs }, env: { FACTORY_SESSION_ID: childId },
             routes: { [`POST /api/v0/sessions/${main1}/messages`]: (rec) => { expiredNack = rec.body.text; return { status: 200, json: { ok: true } }; } },
           });
           assert.equal(await runCli(['receive', assign1], ecExpired.deps), EXIT.FAIL);
@@ -936,10 +936,10 @@ test('redaction: API key in project title and sender name never appears in start
           allBodies.push(['nack-expired', expiredNack]);
         });
 
-        // Child accepts ASSIGN 1 one millisecond before its real bis -> reads real mainHost -> sends ACK
+        // Child accepts ASSIGN 1 one millisecond before its real until -> reads real mainHost -> sends ACK
         let ack1 = null;
         const ec1 = makeEnv(childHome, {
-          clock: { t: bisMs - 1 }, env: { FACTORY_SESSION_ID: childId },
+          clock: { t: untilMs - 1 }, env: { FACTORY_SESSION_ID: childId },
           routes: { [`POST /api/v0/sessions/${main1}/messages`]: (rec) => { ack1 = rec.body.text; return { status: 200, json: { ok: true } }; } },
         });
         assert.equal(await runCli(['receive', assign1], ec1.deps), EXIT.OK);
@@ -975,20 +975,20 @@ test('redaction: API key in project title and sender name never appears in start
         assert.equal(await runCli(['team', 'add', '--existing', childId, '--model', 'unchanged', '--text-file', wf2], e2.deps), EXIT.OK);
         const ec2 = makeEnv(childHome, {
           clock, env: { FACTORY_SESSION_ID: childId },
-          routes: { [`POST /api/v0/sessions/${main2}/messages`]: (rec) => { allBodies.push(['nack-belegt', rec.body.text]); return { status: 200, json: { ok: true } }; } },
+          routes: { [`POST /api/v0/sessions/${main2}/messages`]: (rec) => { allBodies.push(['nack-occupied', rec.body.text]); return { status: 200, json: { ok: true } }; } },
         });
         assert.equal(await runCli(['receive', assign2], ec2.deps), EXIT.FAIL);
 
         // Also test NACK(OCCUPIED) from active main project with raw key in name
-        const eMainBelegt = makeEnv(main1Home, {
+        const eMainOccupied = makeEnv(main1Home, {
           clock, env: { FACTORY_SESSION_ID: main1 },
-          routes: { [`POST /api/v0/sessions/${main2}/messages`]: (rec) => { allBodies.push(['nack-main-belegt', rec.body.text]); return { status: 200, json: { ok: true } }; } },
+          routes: { [`POST /api/v0/sessions/${main2}/messages`]: (rec) => { allBodies.push(['nack-main-occupied', rec.body.text]); return { status: 200, json: { ok: true } }; } },
         });
         const assignToMain1 = buildMessage({
           typ: 'ASSIGN', eventId: uid(888), projectId: uid(889), from: main2, target: main1, roleId: uid(890),
           name: 'Other', text: `project=Other mainHost=${COMP_B} until=2026-05-01T12:50:00.000Z`,
         }).body;
-        assert.equal(await runCli(['receive', assignToMain1], eMainBelegt.deps), EXIT.FAIL);
+        assert.equal(await runCli(['receive', assignToMain1], eMainOccupied.deps), EXIT.FAIL);
 
         assert.equal(allBodies.length, 7); // start, CHECK, ASSIGN, expired NACK, WORK, child NACK(OCCUPIED), main NACK(OCCUPIED)
         for (const [kind, body] of allBodies) {
@@ -1632,9 +1632,9 @@ test('stored shape: ASSIGN and planned WORK have exact keys and timestamps, repe
     assert.equal(assignEv.firstAttemptAt, assignEv.attempts[0].at);
     const t0 = Date.parse(assignEv.attempts[0].at);
     assert.equal(Date.parse(assignEv.deadlineAt) - t0, 60 * MIN);
-    const bisMatch = /until=(\S+)/.exec(assignEv.body);
-    assert.ok(bisMatch);
-    assert.equal(bisMatch[1], new Date(t0 + 50 * MIN).toISOString());
+    const untilMatch = /until=(\S+)/.exec(assignEv.body);
+    assert.ok(untilMatch);
+    assert.equal(untilMatch[1], new Date(t0 + 50 * MIN).toISOString());
     assert.equal(assignEv.endState, null);
     assert.equal(assignEv.attempts[0].class, 'accepted');
 

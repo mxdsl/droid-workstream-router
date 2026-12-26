@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { FORMAT_VERSION, STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { buildMessage, buildReply, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import {
   DEFAULT_MAIN_RECORD, mainTakeoverText, openMainByHand, switchByHand,
 } from './helpers/main-handoff.mjs';
@@ -353,13 +353,13 @@ test('main handoff S4a: open main handoff (STARTING and OFFER) blocks team add/c
           state: 'MODEL_FAILED', reason: 'MISMATCH', workText: 'Task mod', events: [],
         },
         {
-          roleId: uid(52), name: 'SeatEntwurf', source: { kind: 'template', id: 'custom' },
+          roleId: uid(52), name: 'SeatDraft', source: { kind: 'template', id: 'custom' },
           sessionId: null, hostComputerId: null,
           models: { orchestrator: 'model-orch', agent: 'model-agent' },
           state: 'DRAFT', workText: 'Task draft', events: [],
         },
         {
-          roleId: uid(53), name: 'SeatUnklar', source: { kind: 'template', id: 'custom' },
+          roleId: uid(53), name: 'SeatUnclear', source: { kind: 'template', id: 'custom' },
           sessionId: null, hostComputerId: null,
           models: { orchestrator: 'model-orch', agent: 'model-agent' },
           state: 'UNCLEAR', workText: 'Task unclear', events: [],
@@ -367,8 +367,8 @@ test('main handoff S4a: open main handoff (STARTING and OFFER) blocks team add/c
       );
       await writeJson(projFile, pPrep);
 
-      // Kennwort request + valid D1 file for SeatA so handoff new/start would pass base checks
-      const kw = await writeAnfrage({ stateDir: mainStateDir, projectId: proj.projectId, seat: seatA.roleId });
+      // Passcode request + valid D1 file for SeatA so handoff new/start would pass base checks
+      const kw = await writeHandoffRequest({ stateDir: mainStateDir, projectId: proj.projectId, seat: seatA.roleId });
       const d1File = path.join(ws.workDir, `s4a-d1-${openState}.json`);
       await writeJson(d1File, makeD1FileData());
       const taskFile = path.join(ws.workDir, `s4a-task-${openState}.txt`);
@@ -392,9 +392,9 @@ test('main handoff S4a: open main handoff (STARTING and OFFER) blocks team add/c
         ['team add --template', ['team', 'add', '--template', 'custom', '--model', 'model-orch', '--agent-model', 'model-agent', '--text-file', taskFile]],
         ['team continue', ['team', 'continue', 'SeatModFail', '--force']],
         ['team release', ['team', 'release', 'SeatA']],
-        ['team cancel', ['team', 'cancel', 'SeatEntwurf']],
+        ['team cancel', ['team', 'cancel', 'SeatDraft']],
         ['team drop', ['team', 'drop', 'SeatModFail']],
-        ['team resolve', ['team', 'resolve', 'SeatUnklar', '--session', freeResolveId]],
+        ['team resolve', ['team', 'resolve', 'SeatUnclear', '--session', freeResolveId]],
         ['handoff ask', ['handoff', 'ask', 'SeatA']],
         ['handoff new <seat>', ['handoff', 'new', 'SeatA', '--file', d1File, '--passcode', kw]],
         ['handoff start', ['handoff', 'start', 'SeatA', '--to', freeHandoffTarget, '--file', d1File, '--passcode', kw]],
@@ -607,7 +607,7 @@ test('main handoff S4c: team show, send, answer, child question and project clos
 // S5: Acceptance by the successor (Z0)
 // ===========================================================================
 
-test('main handoff S5a: valid main HANDOFF to S creates reservation with art=main and ACKs M1; invalid offers and abort --main under receive lock -> NACK UNASSIGNED and no reservation', { timeout: CASE_MS }, async () => {
+test('main handoff S5a: valid main HANDOFF to S creates reservation with kind=main and ACKs M1; invalid offers and abort --main under receive lock -> NACK UNASSIGNED and no reservation', { timeout: CASE_MS }, async () => {
   // 1) Valid HANDOFF -> reservation with kind: 'main' and ACK to M1
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
@@ -680,11 +680,11 @@ test('main handoff S5a: valid main HANDOFF to S creates reservation with art=mai
 
       const fromId = nc.senderId ?? mainId;
       const msgHandoffId = nc.customHandoffId ?? handoffId;
-      const bis = new Date(clock.t + 50 * MIN).toISOString();
+      const until = new Date(clock.t + 50 * MIN).toISOString();
       const offerBody = buildMessage({
         typ: 'HANDOFF', eventId: uid(820 + i), projectId: proj.projectId,
         from: fromId, target: succId, roleId: proj.main.roleId, name: proj.name,
-        text: `project=${proj.name} mainHost=${COMP_MAIN} until=${bis} handoff=${msgHandoffId} seq=1`,
+        text: `project=${proj.name} mainHost=${COMP_MAIN} until=${until} handoff=${msgHandoffId} seq=1`,
       }).body;
 
       const r = await deliverText(ws.mainHome, ws.workDir, succId, offerBody, { routes, clock, uuidStart: 850 + i });
@@ -743,7 +743,7 @@ test('main handoff S5a: valid main HANDOFF to S creates reservation with art=mai
   }
 });
 
-test('main handoff S5b: HANDOFF_DATA per E5 displays 5 D1 fields, project_rules/user_questions/approvals, platz lines and A8 confirm line; malformed E5 data -> NACK; project_rules on seat reservation -> NACK UNASSIGNED', { timeout: CASE_MS }, async () => {
+test('main handoff S5b: HANDOFF_DATA per E5 displays 5 D1 fields, project_rules/user_questions/approvals, seat lines and A8 confirm line; malformed E5 data -> NACK; project_rules on seat reservation -> NACK UNASSIGNED', { timeout: CASE_MS }, async () => {
   // 1) Valid E5 HANDOFF_DATA display + ACK
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
@@ -801,17 +801,17 @@ test('main handoff S5b: HANDOFF_DATA per E5 displays 5 D1 fields, project_rules/
     assert.equal(
       outText.includes(`seat ${seatA.roleId.slice(0, 8).toLowerCase()} "${seatA.name}" session=${seatA.sessionId}`),
       true,
-      `display missing SeatA platz line:\n${outText}`,
+      `display missing SeatA seat line:\n${outText}`,
     );
     assert.equal(
       outText.includes(`seat ${seatB.roleId.slice(0, 8).toLowerCase()} "${seatB.name}" session=${seatB.sessionId}`),
       true,
-      `display missing SeatB platz line:\n${outText}`,
+      `display missing SeatB seat line:\n${outText}`,
     );
     assert.equal(
       outText.includes(`seat ${longRoleId.slice(0, 8).toLowerCase()} "${longMultibyteName}" session=${longSessId}`),
       true,
-      `display missing 80-codepoint (240-byte) multibyte platz line:\n${outText}`,
+      `display missing 80-codepoint (240-byte) multibyte seat line:\n${outText}`,
     );
     const id8 = handoffId.slice(0, 8).toLowerCase();
     const expectedA8Line = `Check that you can reach work_state_ref, tell the user which user questions and approvals you take over, then run \`wsr handoff confirm ${id8}\`. The previous main stays responsible until the main switches.`;
@@ -893,12 +893,12 @@ test('main handoff S5b: HANDOFF_DATA per E5 displays 5 D1 fields, project_rules/
     const ctx = await setupProject(ws, { clock, seatCount: 1, extraSessions: [{ id: seatSuccId, title: 'SeatSucc', computerId: COMP_SEAT }] });
     const { routes, proj, mainId, childAId } = ctx;
     const seatA = proj.slots[0];
-    const bis = new Date(clock.t + 50 * MIN).toISOString();
+    const until = new Date(clock.t + 50 * MIN).toISOString();
 
     const seatOffer = buildMessage({
       typ: 'HANDOFF', eventId: uid(960), projectId: proj.projectId, from: mainId,
       target: seatSuccId, roleId: seatA.roleId, name: proj.name,
-      text: `project=${proj.name} mainHost=${COMP_MAIN} until=${bis} handoff=${seatHandoffId} seq=1`,
+      text: `project=${proj.name} mainHost=${COMP_MAIN} until=${until} handoff=${seatHandoffId} seq=1`,
     }).body;
     const rSeatOff = await deliverText(ws.childHome, ws.workDir, seatSuccId, seatOffer, { routes, clock, uuidStart: 965 });
     assert.equal(rSeatOff.code, EXIT.OK);
@@ -933,7 +933,7 @@ test('main handoff S5c: ACK on S main HANDOFF_OK deletes reservation without mem
     const ctx = await setupProject(ws, { projectName: 'AlphaProj', clock, seatCount: 1 });
     const { routes, mainStateDir, proj, mainId, succId } = ctx;
     const atIso = new Date(clock.t).toISOString();
-    const bisLive = new Date(clock.t + 50 * MIN).toISOString();
+    const untilLive = new Date(clock.t + 50 * MIN).toISOString();
 
     const succSessFile = path.join(mainStateDir, 'sessions', `${succId}.json`);
     await writeJson(succSessFile, {
@@ -943,7 +943,7 @@ test('main handoff S5c: ACK on S main HANDOFF_OK deletes reservation without mem
       handoff: {
         kind: 'main', handoffId, seq: 1, projectId: proj.projectId, roleId: proj.main.roleId,
         mainSessionId: mainId, mainHost: COMP_MAIN, projectName: proj.name,
-        until: bisLive, phase: 'CONFIRMED', record: null, ok: [okEvId],
+        until: untilLive, phase: 'CONFIRMED', record: null, ok: [okEvId],
       },
     });
     const okMsg = buildMessage({
@@ -982,7 +982,7 @@ test('main handoff S5c: ACK on S main HANDOFF_OK deletes reservation without mem
       const ctx = await setupProject(ws, { projectName: 'LostAckProj', clock, seatCount: 0, includeLocalChildK0: true });
       const { routes, mainStateDir, projFile, proj, mainId, succId, k0Id } = ctx;
       const atIso = new Date(clock.t).toISOString();
-      const bisLive = new Date(clock.t + 50 * MIN).toISOString();
+      const untilLive = new Date(clock.t + 50 * MIN).toISOString();
 
       const { takeoverEventId } = await switchByHand({
         stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
@@ -997,7 +997,7 @@ test('main handoff S5c: ACK on S main HANDOFF_OK deletes reservation without mem
         handoff: {
           kind: 'main', handoffId, seq: 1, projectId: proj.projectId, roleId: proj.main.roleId,
           mainSessionId: mainId, mainHost: COMP_MAIN, projectName: proj.name,
-          until: bisLive, phase: 'CONFIRMED', record: null, ok: [okEvId],
+          until: untilLive, phase: 'CONFIRMED', record: null, ok: [okEvId],
         },
       });
       const okMsg = buildMessage({
@@ -1189,7 +1189,7 @@ test('main handoff S15a: W0 lockMain refuses answer, project close, team release
   await runW0Case({
     label: 'wsr handoff new <seat>',
     setup: async ({ ws, mainStateDir, proj }) => {
-      const kw = await writeAnfrage({ stateDir: mainStateDir, projectId: proj.projectId, seat: proj.slots[0].roleId });
+      const kw = await writeHandoffRequest({ stateDir: mainStateDir, projectId: proj.projectId, seat: proj.slots[0].roleId });
       const d1File = path.join(ws.workDir, 'w0-d1.json');
       await writeJson(d1File, makeD1FileData());
       return { kw, d1File };
@@ -1263,7 +1263,7 @@ test('main handoff S15b: W0 controls without W1 — answer, project close, team 
     assert.equal(await runCli(['team', 'add', '--template', 'custom', '--model', 'model-orch', '--agent-model', 'model-agent', '--text-file', tf], eAdd.deps), EXIT.OK, JSON.stringify(eAdd.err));
 
     // wsr handoff new <seat> control
-    const kw = await writeAnfrage({ stateDir: mainStateDir, projectId: proj.projectId, seat: proj.slots[0].roleId });
+    const kw = await writeHandoffRequest({ stateDir: mainStateDir, projectId: proj.projectId, seat: proj.slots[0].roleId });
     const d1File = path.join(ws.workDir, 'ctrl-d1.json');
     await writeJson(d1File, makeD1FileData());
     const eHNew = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 1350 });

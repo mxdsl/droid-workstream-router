@@ -206,10 +206,10 @@ function makeModelCheckRoutes(targetId, {
 }
 
 function makeAssignEvent(proj, { eventId, roleId, sessionId, name, at, deadlineAt, attempts }) {
-  const bis = new Date(Date.parse(at) + 50 * MIN).toISOString();
+  const until = new Date(Date.parse(at) + 50 * MIN).toISOString();
   const msg = buildMessage({
     typ: 'ASSIGN', eventId, projectId: proj.projectId, from: proj.main.sessionId,
-    target: sessionId, roleId, name: proj.name, text: `project=${proj.name} mainHost=${proj.stateHost} until=${bis}`,
+    target: sessionId, roleId, name: proj.name, text: `project=${proj.name} mainHost=${proj.stateHost} until=${until}`,
   });
   return {
     eventId, typ: 'ASSIGN', kind: 'slot', target: { sessionId, name },
@@ -860,20 +860,20 @@ test('crash injection: failure after pre-send save of WORK leaves ATTEMPT; next 
 test('team show: UNCLEAR and STARTING display UNCLEAR, candidate search, paging, incomplete, redaction, json, non-UNCLEAR', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childActive = uid(2);
-    const ridUnklar = roleUid('a1b2c3d4', 1);
-    const ridStartet = roleUid('b2c3d4e5', 2);
+    const ridUnclear = roleUid('a1b2c3d4', 1);
+    const ridStarting = roleUid('b2c3d4e5', 2);
     const ridActive = roleUid('c3d4e5f6', 3);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
     const { stateDir, proj } = await setupActiveProject(tmp, mainId, { clock });
 
     proj.slots.push(
       {
-        roleId: ridUnklar, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
+        roleId: ridUnclear, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
         sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
         state: 'UNCLEAR', workText: 'w', events: [],
       },
       {
-        roleId: ridStartet, name: 'StartingSeat', source: { kind: 'template', id: 'dev' },
+        roleId: ridStarting, name: 'StartingSeat', source: { kind: 'template', id: 'dev' },
         sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
         state: 'STARTING', workText: 'w', events: [],
       },
@@ -954,7 +954,7 @@ test('team show: UNCLEAR and STARTING display UNCLEAR, candidate search, paging,
       assert.equal(await runCli(['team', 'show', 'a1b2c3d4', '--json'], ej.deps), EXIT.OK);
       assert.equal(ej.out[0].includes(FAKE_KEY), false);
       assert.deepEqual(JSON.parse(ej.out[0]), {
-        slot8: 'a1b2c3d4', roleId: ridUnklar, state: 'UNCLEAR',
+        slot8: 'a1b2c3d4', roleId: ridUnclear, state: 'UNCLEAR',
         sessionId: null, hostComputerId: null, name: 'LostSeat',
         candidates: [
           { sessionId: cand1, title: 'Dev  [REDACTED] [wsr:a1b2c3d4]' },
@@ -1019,11 +1019,11 @@ test('team show: UNCLEAR and STARTING display UNCLEAR, candidate search, paging,
 
 test('team show: HTTP 503 on first page -> exit 0, UNCLEAR, search incomplete, empty json, no body leak', async () => {
   await withTempHome(async (tmp) => {
-    const mainId = uid(1), ridUnklar = roleUid('a1b2c3d4', 1);
+    const mainId = uid(1), ridUnclear = roleUid('a1b2c3d4', 1);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
     const { stateDir, proj } = await setupActiveProject(tmp, mainId, { clock });
     proj.slots.push({
-      roleId: ridUnklar, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
+      roleId: ridUnclear, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
       sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
       state: 'UNCLEAR', workText: 'w', events: [],
     });
@@ -1059,11 +1059,11 @@ test('team show: HTTP 503 on first page -> exit 0, UNCLEAR, search incomplete, e
 
 test('team show: candidate on page 1, HTTP 503 on page 2 -> exit 0, page 1 candidate listed, search incomplete', async () => {
   await withTempHome(async (tmp) => {
-    const mainId = uid(1), cand1 = uid(501), ridUnklar = roleUid('a1b2c3d4', 1);
+    const mainId = uid(1), cand1 = uid(501), ridUnclear = roleUid('a1b2c3d4', 1);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
     const { stateDir, proj } = await setupActiveProject(tmp, mainId, { clock });
     proj.slots.push({
-      roleId: ridUnklar, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
+      roleId: ridUnclear, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
       sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
       state: 'UNCLEAR', workText: 'w', events: [],
     });
@@ -1108,11 +1108,11 @@ test('team show: candidate on page 1, HTTP 503 on page 2 -> exit 0, page 1 candi
 
 test('team show: timeout and network error on a page -> exit 0, UNCLEAR, search incomplete, empty json', async () => {
   await withTempHome(async (tmp) => {
-    const mainId = uid(1), ridUnklar = roleUid('a1b2c3d4', 1);
+    const mainId = uid(1), ridUnclear = roleUid('a1b2c3d4', 1);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
     const { stateDir, proj } = await setupActiveProject(tmp, mainId, { clock });
     proj.slots.push({
-      roleId: ridUnklar, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
+      roleId: ridUnclear, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
       sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
       state: 'UNCLEAR', workText: 'w', events: [],
     });
@@ -1173,11 +1173,11 @@ test('team show: timeout and network error on a page -> exit 0, UNCLEAR, search 
 
 test('team show: HTTP 401 and HTTP 403 on first page -> REST error exit, no search incomplete, 0 state writes', async () => {
   await withTempHome(async (tmp) => {
-    const mainId = uid(1), ridUnklar = roleUid('a1b2c3d4', 1);
+    const mainId = uid(1), ridUnclear = roleUid('a1b2c3d4', 1);
     const clock = { t: Date.parse('2026-05-01T12:00:00.000Z') };
     const { stateDir, proj } = await setupActiveProject(tmp, mainId, { clock });
     proj.slots.push({
-      roleId: ridUnklar, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
+      roleId: ridUnclear, name: 'LostSeat', source: { kind: 'template', id: 'dev' },
       sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
       state: 'UNCLEAR', workText: 'w', events: [],
     });
@@ -1215,12 +1215,12 @@ test('team resolve: ok from UNCLEAR and STARTING, refusal codes WRONG_MARKER, NO
 
     proj.slots.push(
       {
-        roleId: ridU, name: 'UnklarSeat', source: { kind: 'template', id: 'dev' },
+        roleId: ridU, name: 'UnclearSeat', source: { kind: 'template', id: 'dev' },
         sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
         state: 'UNCLEAR', workText: 'w', events: [],
       },
       {
-        roleId: ridS, name: 'StartetSeat', source: { kind: 'template', id: 'dev' },
+        roleId: ridS, name: 'StartingSeat', source: { kind: 'template', id: 'dev' },
         sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
         state: 'STARTING', workText: 'w', events: [],
       },
@@ -1242,7 +1242,7 @@ test('team resolve: ok from UNCLEAR and STARTING, refusal codes WRONG_MARKER, NO
     // Missing --session -> exit 2
     {
       const e = makeEnv(tmp, { clock, env: { FACTORY_SESSION_ID: mainId } });
-      assert.equal(await runCli(['team', 'resolve', 'UnklarSeat'], e.deps), EXIT.USAGE);
+      assert.equal(await runCli(['team', 'resolve', 'UnclearSeat'], e.deps), EXIT.USAGE);
       assert.equal(e.fsMutating.length, 0);
     }
 
@@ -1260,7 +1260,7 @@ test('team resolve: ok from UNCLEAR and STARTING, refusal codes WRONG_MARKER, NO
         clock, env: { FACTORY_SESSION_ID: mainId },
         routes: { 'GET /api/v0/sessions/workstreams/home': homePage([homeEntry(found1, { access: 'shared', title: 'X [wsr:11223344]' })]) },
       });
-      assert.equal(await runCli(['team', 'resolve', 'UnklarSeat', '--session', found1], e.deps), EXIT.REJECTED);
+      assert.equal(await runCli(['team', 'resolve', 'UnclearSeat', '--session', found1], e.deps), EXIT.REJECTED);
       assert.match(e.err.join('\n'), /NOT_OWNED/);
       assert.deepEqual(await fsp.readFile(projPath), bytesBefore);
     }
@@ -1271,7 +1271,7 @@ test('team resolve: ok from UNCLEAR and STARTING, refusal codes WRONG_MARKER, NO
         clock, env: { FACTORY_SESSION_ID: mainId },
         routes: { 'GET /api/v0/sessions/workstreams/home': homePage([homeEntry(found1, { title: 'No marker here' })]) },
       });
-      assert.equal(await runCli(['team', 'resolve', 'UnklarSeat', '--session', found1], e.deps), EXIT.REJECTED);
+      assert.equal(await runCli(['team', 'resolve', 'UnclearSeat', '--session', found1], e.deps), EXIT.REJECTED);
       assert.match(e.err.join('\n'), /WRONG_MARKER/);
       assert.deepEqual(await fsp.readFile(projPath), bytesBefore);
     }
@@ -1285,7 +1285,7 @@ test('team resolve: ok from UNCLEAR and STARTING, refusal codes WRONG_MARKER, NO
           [`GET /api/v0/sessions/${found1}`]: sessionDetail(found1, { computerId: COMP_B }),
         },
       });
-      assert.equal(await runCli(['team', 'resolve', 'UnklarSeat', '--session', found1], e.deps), EXIT.REJECTED);
+      assert.equal(await runCli(['team', 'resolve', 'UnclearSeat', '--session', found1], e.deps), EXIT.REJECTED);
       assert.match(e.err.join('\n'), /WRONG_HOST: Session host does not match project host/);
       assert.deepEqual(await fsp.readFile(projPath), bytesBefore);
     }
@@ -1299,7 +1299,7 @@ test('team resolve: ok from UNCLEAR and STARTING, refusal codes WRONG_MARKER, NO
           [`GET /api/v0/sessions/${occSid}`]: sessionDetail(occSid, { computerId: COMP_A }),
         },
       });
-      assert.equal(await runCli(['team', 'resolve', 'UnklarSeat', '--session', occSid], e.deps), EXIT.REJECTED);
+      assert.equal(await runCli(['team', 'resolve', 'UnclearSeat', '--session', occSid], e.deps), EXIT.REJECTED);
       assert.match(e.err.join('\n'), /OCCUPIED/);
       assert.deepEqual(await fsp.readFile(projPath), bytesBefore);
     }
@@ -1313,10 +1313,10 @@ test('team resolve: ok from UNCLEAR and STARTING, refusal codes WRONG_MARKER, NO
           [`GET /api/v0/sessions/${found1}`]: sessionDetail(found1, { computerId: COMP_A }),
         },
       });
-      assert.equal(await runCli(['team', 'resolve', 'UnklarSeat', '--session', found1], e.deps), EXIT.OK);
+      assert.equal(await runCli(['team', 'resolve', 'UnclearSeat', '--session', found1], e.deps), EXIT.OK);
       assert.equal(e.posts().length, 0);
       assert.equal(e.patches().length, 0);
-      assert.deepEqual(e.out, [`team resolve: seat 11223344 MODEL session=${found1} name="UnklarSeat"`]);
+      assert.deepEqual(e.out, [`team resolve: seat 11223344 MODEL session=${found1} name="UnclearSeat"`]);
       const s = (await readOnlyProject(stateDir)).slots.find((x) => x.roleId === ridU);
       assert.equal(s.state, 'MODEL');
       assert.equal(s.sessionId, found1);
@@ -1332,7 +1332,7 @@ test('team resolve: ok from UNCLEAR and STARTING, refusal codes WRONG_MARKER, NO
           [`GET /api/v0/sessions/${found2}`]: sessionDetail(found2, { computerId: COMP_A }),
         },
       });
-      assert.equal(await runCli(['team', 'resolve', 'StartetSeat', '--session', found2], e.deps), EXIT.OK);
+      assert.equal(await runCli(['team', 'resolve', 'StartingSeat', '--session', found2], e.deps), EXIT.OK);
       assert.equal(e.posts().length, 0);
       assert.equal(e.patches().length, 0);
       const s = (await readOnlyProject(stateDir)).slots.find((x) => x.roleId === ridS);
@@ -1433,12 +1433,12 @@ test('team drop: notes per state/source, removes reason, 0 fetch, never says abg
 
     const slots = [
       {
-        roleId: roleUid('01010101', 1), name: 'DropUnklar', source: { kind: 'template', id: 'dev' },
+        roleId: roleUid('01010101', 1), name: 'DropUnclear', source: { kind: 'template', id: 'dev' },
         sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
         state: 'UNCLEAR', workText: 'w', events: [],
       },
       {
-        roleId: roleUid('02020202', 2), name: 'DropStartet', source: { kind: 'template', id: 'dev' },
+        roleId: roleUid('02020202', 2), name: 'DropStarting', source: { kind: 'template', id: 'dev' },
         sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
         state: 'STARTING', workText: 'w', events: [],
       },
@@ -1469,7 +1469,7 @@ test('team drop: notes per state/source, removes reason, 0 fetch, never says abg
         events: [makeAssignEvent(proj, { eventId: uid(77), roleId: roleUid('07070707', 7), sessionId: sidZ, name: 'AssignNoDrop', at: t0 })],
       },
       {
-        roleId: roleUid('08080808', 8), name: 'AktivNoDrop', source: { kind: 'existing', id: sidA },
+        roleId: roleUid('08080808', 8), name: 'ActiveNoDrop', source: { kind: 'existing', id: sidA },
         sessionId: sidA, hostComputerId: COMP_A, models: { orchestrator: null, agent: null },
         state: 'ACTIVE', workText: 'w', events: [],
       },
@@ -1477,7 +1477,7 @@ test('team drop: notes per state/source, removes reason, 0 fetch, never says abg
     proj.slots.push(...slots);
     await writeProjectFile(stateDir, proj);
 
-    const checkNoAbgebrochen = (e) => {
+    const checkNoGermanAbortWord = (e) => {
       assert.equal([...e.out, ...e.err].join('\n').toLowerCase().includes('abgebrochen'), false);
     };
 
@@ -1485,35 +1485,35 @@ test('team drop: notes per state/source, removes reason, 0 fetch, never says abg
     for (const [name, pat] of [
       ['DraftNoDrop', /INVALID_STATE/],
       ['AssignNoDrop', /seat is being assigned; the assignment expires at/],
-      ['AktivNoDrop', /seat is active; use: wsr team release AktivNoDrop/],
+      ['ActiveNoDrop', /seat is active; use: wsr team release ActiveNoDrop/],
     ]) {
       const e = makeEnv(tmp, { clock, env: { FACTORY_SESSION_ID: mainId } });
       assert.equal(await runCli(['team', 'drop', name], e.deps), EXIT.REJECTED);
       assert.match(e.err.join('\n'), pat);
       assert.equal(e.calls.length, 0);
       assert.equal(e.fsMutating.length, 0);
-      checkNoAbgebrochen(e);
+      checkNoGermanAbortWord(e);
     }
 
-    // UNCLEAR -> Start unklar
+    // UNCLEAR -> start unclear
     {
       const e = makeEnv(tmp, { clock, env: { FACTORY_SESSION_ID: mainId } });
-      assert.equal(await runCli(['team', 'drop', 'DropUnklar'], e.deps), EXIT.OK);
+      assert.equal(await runCli(['team', 'drop', 'DropUnclear'], e.deps), EXIT.OK);
       assert.equal(e.calls.length, 0);
-      assert.deepEqual(e.out, ['team drop: seat 01010101 DISCARDED session=- name="DropUnklar"', 'Start unklar']);
-      checkNoAbgebrochen(e);
+      assert.deepEqual(e.out, ['team drop: seat 01010101 DISCARDED session=- name="DropUnclear"', 'start unclear']);
+      checkNoGermanAbortWord(e);
     }
 
-    // STARTING -> Start unklar (--json)
+    // STARTING -> start unclear (--json)
     {
       const e = makeEnv(tmp, { clock, env: { FACTORY_SESSION_ID: mainId } });
-      assert.equal(await runCli(['team', 'drop', 'DropStartet', '--json'], e.deps), EXIT.OK);
+      assert.equal(await runCli(['team', 'drop', 'DropStarting', '--json'], e.deps), EXIT.OK);
       assert.equal(e.calls.length, 0);
       assert.deepEqual(JSON.parse(e.out[0]), {
         slot8: '02020202', roleId: roleUid('02020202', 2), state: 'DISCARDED',
-        sessionId: null, name: 'DropStartet', note: 'Start unklar',
+        sessionId: null, name: 'DropStarting', note: 'start unclear',
       });
-      checkNoAbgebrochen(e);
+      checkNoGermanAbortWord(e);
     }
 
     // Template MODEL -> continues running without a project; archive if no longer needed
@@ -1525,7 +1525,7 @@ test('team drop: notes per state/source, removes reason, 0 fetch, never says abg
         `team drop: seat 03030303 DISCARDED session=${sidTplM} name="DropTplModel"`,
         'continues running without a project; archive if no longer needed',
       ]);
-      checkNoAbgebrochen(e);
+      checkNoGermanAbortWord(e);
     }
 
     // Template MODEL_FAILED -> note + reason removed
@@ -1541,7 +1541,7 @@ test('team drop: notes per state/source, removes reason, 0 fetch, never says abg
       assert.equal(s.state, 'DISCARDED');
       assert.equal(Object.prototype.hasOwnProperty.call(s, 'reason'), false);
       assert.equal(s.sessionId, sidTplF);
-      checkNoAbgebrochen(e);
+      checkNoGermanAbortWord(e);
     }
 
     // Existing MODEL_FAILED -> no line 2, reason removed, --json note: null
@@ -1553,7 +1553,7 @@ test('team drop: notes per state/source, removes reason, 0 fetch, never says abg
       const s = (await readOnlyProject(stateDir)).slots.find((x) => x.name === 'DropExFail');
       assert.equal(s.state, 'DISCARDED');
       assert.equal(Object.prototype.hasOwnProperty.call(s, 'reason'), false);
-      checkNoAbgebrochen(e);
+      checkNoGermanAbortWord(e);
 
       // Verify --json note: null on a second existing MODEL_FAILED seat
       const p2 = await readOnlyProject(stateDir);
@@ -1571,7 +1571,7 @@ test('team drop: notes per state/source, removes reason, 0 fetch, never says abg
         slot8: '09090909', roleId: roleUid('09090909', 9), state: 'DISCARDED',
         sessionId: sidEx2, name: 'DropExJson', note: null,
       });
-      checkNoAbgebrochen(ej);
+      checkNoGermanAbortWord(ej);
     }
 
     // Session of dropped seat is free for a new team add (not OCCUPIED)
@@ -2666,7 +2666,7 @@ test('team resolve OCCUPIED: refused at entry step with exit 7, 0 mutating fs ca
 
     proj.slots.push(
       {
-        roleId: ridU, name: 'UnklarSeat', source: { kind: 'template', id: 'dev' },
+        roleId: ridU, name: 'UnclearSeat', source: { kind: 'template', id: 'dev' },
         sessionId: null, hostComputerId: null, models: { orchestrator: 'model-orch', agent: 'model-agent' },
         state: 'UNCLEAR', workText: 'w', events: [],
       },
@@ -2689,7 +2689,7 @@ test('team resolve OCCUPIED: refused at entry step with exit 7, 0 mutating fs ca
         [`POST /api/v0/sessions/${occSid}/messages`]: { status: 200, json: { ok: true } },
       },
     });
-    assert.equal(await runCli(['team', 'resolve', 'UnklarSeat', '--session', occSid], e.deps), EXIT.REJECTED);
+    assert.equal(await runCli(['team', 'resolve', 'UnclearSeat', '--session', occSid], e.deps), EXIT.REJECTED);
     assert.match(e.err.join('\n'), /OCCUPIED/);
     assert.equal(e.fsMutating.length, 0);
     assert.equal(e.posts().length, 0);

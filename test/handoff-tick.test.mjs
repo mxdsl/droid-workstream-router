@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { FORMAT_VERSION, STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { buildMessage, buildReply, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import { readJson, writeJson } from '../test-helpers/json-files.mjs';
 import { assertStateInTemp, normPath } from '../test-helpers/state-paths.mjs';
 import {
@@ -20,7 +20,7 @@ import { extractBodyText } from '../test-helpers/message-text.mjs';
 import { makeRenameRecordingFs as makeRecordingFs } from '../test-helpers/recording-fs.mjs';
 import { readSingleProject } from '../test-helpers/state-snapshots.mjs';
 
-// Seam tests for role handoff — main & successor tick and bis deadline cleanup (S12: T1, T2, R3-01).
+// Seam tests for role handoff — main & successor tick and until deadline cleanup (S12: T1, T2, R3-01).
 
 const FAKE_KEY = 'test-key-not-real';
 const T0 = Date.parse('2026-06-01T12:00:00.000Z');
@@ -137,10 +137,10 @@ async function setupActiveProject(ws, {
 }
 
 // ===========================================================================
-// S12a: Main tick first attempts (ANSWER, HANDOFF, HANDOFF_DATA), not after bis, never REDIRECTED
+// S12a: Main tick first attempts (ANSWER, HANDOFF, HANDOFF_DATA), not after until, never REDIRECTED
 // ===========================================================================
 
-test('handoff S12a: main tick sends first attempt for PLANNED ANSWER, HANDOFF, and HANDOFF_DATA before bis, never after bis, and never retries REDIRECTED (T1, M-answer-first-missing, M-redirect-retry)', { timeout: CASE_MS }, async () => {
+test('handoff S12a: main tick sends first attempt for PLANNED ANSWER, HANDOFF, and HANDOFF_DATA before until, never after until, and never retries REDIRECTED (T1, M-answer-first-missing, M-redirect-retry)', { timeout: CASE_MS }, async () => {
   // 1) ANSWER in PLANNED with 0 attempts at ACTIVE seat -> tick makes 1 first attempt (M-answer-first-missing)
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
@@ -184,19 +184,19 @@ test('handoff S12a: main tick sends first attempt for PLANNED ANSWER, HANDOFF, a
     assert.ok(afterEv.deadlineAt, 'first attempt must start deadline');
   });
 
-  // 2) HANDOFF (OFFER) and HANDOFF_DATA (RECORD) in PLANNED with 0 attempts -> tick sends 1 first attempt before bis
+  // 2) HANDOFF (OFFER) and HANDOFF_DATA (RECORD) in PLANNED with 0 attempts -> tick sends 1 first attempt before until
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const { routes, projFile, seat, mainId, succId } = await setupActiveProject(ws, { clock });
     const recFile = path.join(ws.workDir, 'rec.json');
     await fsp.writeFile(recFile, JSON.stringify(makeValidRecord(), null, 2), 'utf8');
 
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err, 'handoff start');
     const offerEvId = extractBodyText(eStart.posts()[0].body.text).hdr.eventId;
 
-    // Reset HANDOFF to PLANNED (0 attempts) before bis -> tick sends 1 first attempt
+    // Reset HANDOFF to PLANNED (0 attempts) before until -> tick sends 1 first attempt
     const p1 = await readJson(projFile);
     const hEv = p1.slots[0].events.find((e) => e.eventId === offerEvId);
     hEv.state = 'PLANNED';
@@ -207,7 +207,7 @@ test('handoff S12a: main tick sends first attempt for PLANNED ANSWER, HANDOFF, a
 
     const eTickH = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 520 });
     await runCli(['tick'], eTickH.deps);
-    assert.equal(eTickH.posts().length, 1, 'tick must send first attempt for PLANNED HANDOFF before bis');
+    assert.equal(eTickH.posts().length, 1, 'tick must send first attempt for PLANNED HANDOFF before until');
     assert.equal(extractBodyText(eTickH.posts()[0].body.text).hdr.eventId, offerEvId);
 
     // Move to RECORD via ACK -> reset HANDOFF_DATA to PLANNED (0 attempts) -> tick sends 1 first attempt
@@ -227,7 +227,7 @@ test('handoff S12a: main tick sends first attempt for PLANNED ANSWER, HANDOFF, a
 
     const eTickD = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 540 });
     await runCli(['tick'], eTickD.deps);
-    assert.equal(eTickD.posts().length, 1, 'tick must send first attempt for PLANNED HANDOFF_DATA before bis');
+    assert.equal(eTickD.posts().length, 1, 'tick must send first attempt for PLANNED HANDOFF_DATA before until');
     assert.equal(extractBodyText(eTickD.posts()[0].body.text).hdr.eventId, dataEvId);
   });
 });
@@ -244,7 +244,7 @@ test('handoff S12b: successor tick with empty projects dir recreates missing OK 
     await fsp.writeFile(recFile, JSON.stringify(makeValidRecord(), null, 2), 'utf8');
 
     // Drive handoff to CONFIRMED on succHome (which has NO projects/ directory)
-    const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err, 'handoff start');
     const rOffer = await deliverText(ws.succHome, ws.workDir, succId, eStart.posts()[0].body.text, { routes, clock, uuidStart: 510 });
@@ -317,10 +317,10 @@ test('handoff S12b: successor tick with empty projects dir recreates missing OK 
 });
 
 // ===========================================================================
-// S12c: Deadline at bis in tick (R3-01: unattempted & attempted HANDOFF / HANDOFF_DATA, single write, 0 POST, restart without --replace, late ACK log only)
+// S12c: Deadline at until in tick (R3-01: unattempted & attempted HANDOFF / HANDOFF_DATA, single write, 0 POST, restart without --replace, late ACK log only)
 // ===========================================================================
 
-test('handoff S12c: tick at bis ends unattempted and attempted HANDOFF and HANDOFF_DATA with FAILED(DEADLINE) and DISCARDED(DEADLINE) in 1 project write with 0 POST; handoff start works without --replace; late ACK is log only (R3-01, M-no-frist, M-frist-post, M-frist-split)', { timeout: CASE_MS }, async () => {
+test('handoff S12c: tick at until ends unattempted and attempted HANDOFF and HANDOFF_DATA with FAILED(DEADLINE) and DISCARDED(DEADLINE) in 1 project write with 0 POST; handoff start works without --replace; late ACK is log only (R3-01, M-no-deadline, M-deadline-post, M-deadline-split)', { timeout: CASE_MS }, async () => {
   const cases = [
     { kind: 'HANDOFF', attempted: false, seatLoosen: false },
     { kind: 'HANDOFF', attempted: true, seatLoosen: true },
@@ -335,7 +335,7 @@ test('handoff S12c: tick at bis ends unattempted and attempted HANDOFF and HANDO
       const recFile = path.join(ws.workDir, 'rec.json');
       await fsp.writeFile(recFile, JSON.stringify(makeValidRecord(), null, 2), 'utf8');
 
-      const kw = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+      const kw = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
       const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
       assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err, 'handoff start');
       const offerEvId = extractBodyText(eStart.posts()[0].body.text).hdr.eventId;
@@ -363,7 +363,7 @@ test('handoff S12c: tick at bis ends unattempted and attempted HANDOFF and HANDO
         await writeJson(projFile, p);
       }
 
-      // Advance to bis (T0 + 50 min) and run tick recording every atomic write to projFile
+      // Advance to until (T0 + 50 min) and run tick recording every atomic write to projFile
       clock.t = T0 + 50 * MIN;
       const projWriteSnaps = [];
       const eTick = makeEnv(ws.mainHome, {
@@ -381,11 +381,11 @@ test('handoff S12c: tick at bis ends unattempted and attempted HANDOFF and HANDO
       await runCli(['tick'], eTick.deps);
 
       const tag = `${sc.kind}/attempted=${sc.attempted}/loosen=${sc.seatLoosen}`;
-      assert.equal(eTick.posts().length, 0, `${tag}: deadline end at bis must send 0 POST (M-frist-post)`);
-      assert.equal(projWriteSnaps.length, 1, `${tag}: event end and DISCARDED(DEADLINE) must happen in 1 project write (M-frist-split), saw ${projWriteSnaps.length}`);
+      assert.equal(eTick.posts().length, 0, `${tag}: deadline end at until must send 0 POST (M-deadline-post)`);
+      assert.equal(projWriteSnaps.length, 1, `${tag}: event end and DISCARDED(DEADLINE) must happen in 1 project write (M-deadline-split), saw ${projWriteSnaps.length}`);
       const snap = projWriteSnaps[0];
-      assert.equal(snap.slots[0].events.find((e) => e.eventId === targetEvId)?.endState, 'FAILED(DEADLINE)', `${tag}: event must end FAILED(DEADLINE) (M-no-frist)`);
-      assert.equal(snap.handoffs[0].state, 'DISCARDED', `${tag}: handoff must become DISCARDED in same write (M-frist-split)`);
+      assert.equal(snap.slots[0].events.find((e) => e.eventId === targetEvId)?.endState, 'FAILED(DEADLINE)', `${tag}: event must end FAILED(DEADLINE) (M-no-deadline)`);
+      assert.equal(snap.handoffs[0].state, 'DISCARDED', `${tag}: handoff must become DISCARDED in same write (M-deadline-split)`);
       assert.equal(snap.handoffs[0].reason, 'DEADLINE', `${tag}: handoff reason must be DEADLINE`);
 
       // Late ACK afterwards -> 0 POST, only log entry
@@ -401,7 +401,7 @@ test('handoff S12c: tick at bis ends unattempted and attempted HANDOFF and HANDO
 
       // When seat is ACTIVE, a fresh handoff start WITHOUT --replace now succeeds with seq=2
       if (!sc.seatLoosen) {
-        const kw2 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+        const kw2 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
         const eStart2 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 550 });
         assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', succ2Id, '--file', recFile, '--passcode', kw2], eStart2.deps);
         assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succ2Id, '--file', recFile, '--passcode', kw2], eStart2.deps), eStart2.err, `${tag} restart without --replace`);
@@ -428,7 +428,7 @@ test('recheck under lock: tick moving to handoff until on lock acquire ends unat
         const recFile = path.join(ws.workDir, 'rec.json');
         await fsp.writeFile(recFile, JSON.stringify(makeValidRecord(), null, 2), 'utf8');
 
-        const kw = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+        const kw = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
         const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
         assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw], eStart.deps), eStart.err, 'handoff start');
         const offerEvId = extractBodyText(eStart.posts()[0].body.text).hdr.eventId;
@@ -500,7 +500,7 @@ test('recheck under lock: tick moving to handoff until on lock acquire ends unat
 // S12d: Start-side deadline cleanup (R3-01)
 // ===========================================================================
 
-test('handoff S12d: valid handoff start with a due handoff ends old one DISCARDED(DEADLINE) and starts nr 2 in OFFER with 1 POST to the new target only (R3-01)', { timeout: CASE_MS }, async () => {
+test('handoff S12d: valid handoff start with a due handoff ends old one DISCARDED(DEADLINE) and starts seq 2 in OFFER with 1 POST to the new target only (R3-01)', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const { routes, projFile, seat, mainId, succId, succ2Id } = await setupActiveProject(ws, { clock });
@@ -508,17 +508,17 @@ test('handoff S12d: valid handoff start with a due handoff ends old one DISCARDE
     await fsp.writeFile(recFile, JSON.stringify(makeValidRecord(), null, 2), 'utf8');
 
     // Start handoff #1 to succId at T0
-    const kw1 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw1 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e1 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 500 });
     assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succId, '--file', recFile, '--passcode', kw1], e1.deps), e1.err, 'handoff start 1');
     const offer1EvId = extractBodyText(e1.posts()[0].body.text).hdr.eventId;
 
-    // Advance past bis (T0 + 55 min) without running tick, then run valid handoff start to succ2Id WITHOUT --replace
+    // Advance past until (T0 + 55 min) without running tick, then run valid handoff start to succ2Id WITHOUT --replace
     clock.t = T0 + 55 * MIN;
-    const kw2 = await writeAnfrage({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
+    const kw2 = await writeHandoffRequest({ stateDir: path.dirname(path.dirname(projFile)), seat: seat.roleId });
     const e2 = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 520 });
     assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', succ2Id, '--file', recFile, '--passcode', kw2], e2.deps);
-    assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succ2Id, '--file', recFile, '--passcode', kw2], e2.deps), e2.err, 'handoff start 2 after bis');
+    assertCmdAccepted(await runCli(['handoff', 'start', seat.name, '--to', succ2Id, '--file', recFile, '--passcode', kw2], e2.deps), e2.err, 'handoff start 2 after until');
 
     // Exactly 1 POST — to succ2Id only (never to succId)
     assert.equal(e2.posts().length, 1, `expected 1 POST to new target only, got ${JSON.stringify(e2.posts())}`);

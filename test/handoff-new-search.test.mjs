@@ -235,7 +235,7 @@ async function writeRecordFile(workDir, name, objOrText) {
   return f;
 }
 
-function parseKennwortFromOut(outLines) {
+function parsePasscodeFromOut(outLines) {
   const m = outLines.join('\n').match(/\bpasscode=(handoff-[0-9a-f]{8}-[0-9a-f]{8})\b/i);
   assert.ok(m, `expected passcode= line in stdout, got: ${JSON.stringify(outLines)}`);
   return m[1];
@@ -387,7 +387,7 @@ test('child handoff S3a: unclear createWorkstream (timeout, 500, 201 without UUI
       const { routes: baseRoutes, projFile, seat, mainId } = ctx;
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `${label} ask: ${JSON.stringify(rAsk.err)}`);
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, 's3a.json', makeValidRecord());
 
       const routes = { ...baseRoutes, 'POST /api/v0/sessions/workstreams': createSpec };
@@ -423,7 +423,7 @@ test('child handoff S3a: unclear createWorkstream (timeout, 500, 201 without UUI
       const { routes: baseRoutes, projFile, seat, mainId } = ctx;
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `HTTP ${status} ask: ${JSON.stringify(rAsk.err)}`);
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, 's3a-refused.json', makeValidRecord());
 
       const routes = { ...baseRoutes, 'POST /api/v0/sessions/workstreams': { status, json: { error: 'refused' } } };
@@ -486,11 +486,11 @@ const fs = {
     let snap = null;
     if (isProj) { try { snap = JSON.parse(await fsp.readFile(src, 'utf8')); } catch {} }
     const res = await fsp.rename(src, dst);
-    if (snap?.handoffs?.some((h) => h.state === 'STARTING') && mode === 'after-startet-before-post') {
+    if (snap?.handoffs?.some((h) => h.state === 'STARTING') && mode === 'after-starting-before-post') {
       await saveMarker();
       process.exit(9);
     }
-    if (snap?.handoffs?.some((h) => h.state === 'MODEL' && h.to === succId) && mode === 'after-modell-write') {
+    if (snap?.handoffs?.some((h) => h.state === 'MODEL' && h.to === succId) && mode === 'after-model-write') {
       await saveMarker();
       process.exit(9);
     }
@@ -546,14 +546,14 @@ test('child handoff S3b: child process exit after STARTING write before POST -> 
   const stateUrl = new URL('../workstream-router/bin/state.mjs', import.meta.url).href;
   const succId = uid(40);
 
-  for (const [mode, expectedPosts] of [['after-startet-before-post', 0], ['after-post-before-result', 1]]) {
+  for (const [mode, expectedPosts] of [['after-starting-before-post', 0], ['after-post-before-result', 1]]) {
     await withTempWorkspace(async (ws) => {
       const clock = { t: T0 };
       const ctx = await setupActiveProject(ws, { clock });
       const { routes: baseRoutes, projFile, seat, mainId } = ctx;
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `${mode} ask: ${JSON.stringify(rAsk.err)}`);
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, `s3b-${mode}.json`, makeValidRecord());
       const markerFile = path.join(ws.workDir, `marker-${mode}.json`);
 
@@ -590,7 +590,7 @@ test('child handoff S3c: lock race — call B handoff new --replace makes 0 list
 
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3c.json', makeValidRecord());
 
     const aInPost = makeDeferred();
@@ -688,8 +688,8 @@ test('child handoff S3c: lock race — call B handoff new --replace makes 0 list
   });
 });
 
-test('child handoff S3d: --replace search — 1 hit take-over, 2 hits AMBIGUOUS_START, incomplete list (500, missing cursor, >10 pages), empty after 10 min -> nr 2', { timeout: CASE_MS }, async () => {
-  // 1) Exactly 1 hit -> take-over with same handoffId and nr 1
+test('child handoff S3d: --replace search — 1 hit take-over, 2 hits AMBIGUOUS_START, incomplete list (500, missing cursor, >10 pages), empty after 10 min -> seq 2', { timeout: CASE_MS }, async () => {
+  // 1) Exactly 1 hit -> take-over with same handoffId and seq 1
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const hitId = uid(42);
@@ -697,7 +697,7 @@ test('child handoff S3d: --replace search — 1 hit take-over, 2 hits AMBIGUOUS_
     const { routes: baseRoutes, projFile, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3d-1.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -750,7 +750,7 @@ test('child handoff S3d: --replace search — 1 hit take-over, 2 hits AMBIGUOUS_
     const { routes: baseRoutes, projFile, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3d-2.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -802,7 +802,7 @@ test('child handoff S3d: --replace search — 1 hit take-over, 2 hits AMBIGUOUS_
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `${label} ask: ${JSON.stringify(rAsk.err)}`);
       await confirmAsk(ws, rAsk, { routes: baseRoutes, mainId, childId, clock });
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, 's3d-inc.json', makeValidRecord());
 
       const e1 = makeEnv(ws.mainHome, {
@@ -826,7 +826,7 @@ test('child handoff S3d: --replace search — 1 hit take-over, 2 hits AMBIGUOUS_
     });
   }
 
-  // 4) Completely empty after 10-min wait -> old DISCARDED(REPLACED) without startOpen, new nr 2 with marker /2, 1 createWorkstream
+  // 4) Completely empty after 10-min wait -> old DISCARDED(REPLACED) without startOpen, new seq 2 with marker /2, 1 createWorkstream
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const succ2Id = uid(45);
@@ -834,7 +834,7 @@ test('child handoff S3d: --replace search — 1 hit take-over, 2 hits AMBIGUOUS_
     const { routes: baseRoutes, projFile, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3d-empty.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -878,7 +878,7 @@ test('child handoff S3e: abort in UNCLEAR then handoff new without --replace sea
     const { routes: baseRoutes, projFile, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3e-hit.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -930,7 +930,7 @@ test('child handoff S3e: abort in UNCLEAR then handoff new without --replace sea
     const { routes: baseRoutes, projFile, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3e-empty.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -969,7 +969,7 @@ test('child handoff S3e: abort in UNCLEAR then handoff new without --replace sea
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
     await confirmAsk(ws, rAsk, { routes: baseRoutes, mainId, childId, clock });
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3e-inc.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1001,7 +1001,7 @@ test('child handoff S3f: taken-over successor rejects model -> DISCARDED(MODEL),
     const { routes: baseRoutes, projFile, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3f.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1055,7 +1055,7 @@ test('child handoff S3g: hit check (R2-09) — occupied hit (main, seat, rival p
 
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `${kind} ask: ${JSON.stringify(rAsk.err)}`);
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, `s3g-${kind}.json`, makeValidRecord());
 
       const e1 = makeEnv(ws.mainHome, {
@@ -1109,7 +1109,7 @@ test('child handoff S3g: hit check (R2-09) — occupied hit (main, seat, rival p
     const { routes: baseRoutes, projFile, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3g-2hits.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1154,7 +1154,7 @@ test('child handoff S3g: hit check (R2-09) — occupied hit (main, seat, rival p
       const { routes: baseRoutes, projFile, seat, mainId, slot8 } = ctx;
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `${label} ask: ${JSON.stringify(rAsk.err)}`);
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, 's3g-bad.json', makeValidRecord());
 
       const e1 = makeEnv(ws.mainHome, {
@@ -1187,7 +1187,7 @@ test('child handoff S3g: hit check (R2-09) — occupied hit (main, seat, rival p
     const { routes: baseRoutes, mainStateDir, projFile, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3g-race.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1250,7 +1250,7 @@ test('child handoff S3h: G6 wording (R3-02) — discarded occupied hit vs unoccu
 
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3h-occ.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1290,7 +1290,7 @@ test('child handoff S3h: G6 wording (R3-02) — discarded occupied hit vs unoccu
     const { routes: baseRoutes, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3h-unocc.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1333,7 +1333,7 @@ test('child handoff S3h: G6 wording (R3-02) — discarded occupied hit vs unoccu
 
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3h-other.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1371,7 +1371,7 @@ test('child handoff S3i: search budget 20s (R2-08) stops pagination and frees lo
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
     await confirmAsk(ws, rAsk, { routes: baseRoutes, mainId, childId, clock });
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3i-budget.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1414,7 +1414,7 @@ test('child handoff S3i: search budget 20s (R2-08) stops pagination and frees lo
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
     await confirmAsk(ws, rAsk, { routes: baseRoutes, mainId, childId, clock });
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3i-two.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1495,7 +1495,7 @@ test('child handoff S3j: 10-minute wait from STARTING createdAt (F7) and 9:59 ->
     const { routes: baseRoutes, projFile, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3j.json', makeValidRecord());
 
     // Slow POST advances clock by 20s before failing 500 -> createdAt MUST be T0 (from STARTING write before POST)
@@ -1573,7 +1573,7 @@ test('child handoff S3j: 10-minute wait from STARTING createdAt (F7) and 9:59 ->
     const { routes: baseRoutes, projFile, seat, mainId, slot8 } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's3j-hit.json', makeValidRecord());
 
     const e1 = makeEnv(ws.mainHome, {
@@ -1624,7 +1624,7 @@ test('child handoff S4a: PATCH error and missing CHECK answer -> DISCARDED(MODEL
       const { routes: baseRoutes, projFile, seat, mainId } = ctx;
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `${label} ask: ${JSON.stringify(rAsk.err)}`);
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, 's4a.json', makeValidRecord());
 
       const routes = {
@@ -1665,7 +1665,7 @@ test('child handoff S4b: concurrent abort (B1), seat release, project closing, o
       const { routes: baseRoutes, mainStateDir, projFile, seat, mainId } = ctx;
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `${phase} ask: ${JSON.stringify(rAsk.err)}`);
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, `s4b-${phase}.json`, makeValidRecord());
 
       const inPhase = makeDeferred();
@@ -1754,7 +1754,7 @@ test('child handoff S4b: concurrent abort (B1), seat release, project closing, o
     {
       label: 'seat released',
       expectedCode: 'INVALID_STATE',
-      expectedGrund: 'SEAT_CHANGED',
+      expectedReason: 'SEAT_CHANGED',
       expectG6: true,
       runConcurrent: async (ws, { baseRoutes, mainId, seat, clock, tag }) => {
         const eRel = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 400, extraDeps: { lockPollMs: 15 } });
@@ -1766,7 +1766,7 @@ test('child handoff S4b: concurrent abort (B1), seat release, project closing, o
     {
       label: 'project closing',
       expectedCode: 'CLOSING',
-      expectedGrund: 'CLOSING',
+      expectedReason: 'CLOSING',
       expectG6: true,
       syncHook: async ({ projFile, mainId, clock }) => {
         const p = await readJson(projFile);
@@ -1777,7 +1777,7 @@ test('child handoff S4b: concurrent abort (B1), seat release, project closing, o
     {
       label: 'resume (--replace)',
       expectedCode: 'HANDOFF_CONTINUED',
-      expectedGrund: null,
+      expectedReason: null,
       expectG6: false,
       runConcurrent: async (ws, { baseRoutes, mainId, seat, succId, recFile, kw, clock, tag }) => {
         const routesRes = { ...baseRoutes, ...makeModelCheckRoutes(succId, { answerModelId: 'model-orch' }) };
@@ -1800,7 +1800,7 @@ test('child handoff S4b: concurrent abort (B1), seat release, project closing, o
         const { routes: baseRoutes, mainStateDir, projFile, seat, mainId } = ctx;
         const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
         assert.equal(rAsk.code, EXIT.PENDING, `${tag} ask: ${JSON.stringify(rAsk.err)}`);
-        const kw = parseKennwortFromOut(rAsk.out);
+        const kw = parsePasscodeFromOut(rAsk.out);
         const recFile = await writeRecordFile(ws.workDir, `s4b-mut-${phase.toLowerCase()}.json`, makeValidRecord());
 
         const inPhase = makeDeferred();
@@ -1885,9 +1885,9 @@ test('child handoff S4b: concurrent abort (B1), seat release, project closing, o
         assert.equal(aHandoffPosts, 0, `${tag}: expected 0 HANDOFF by A`);
 
         const pFinal = await readJson(projFile);
-        if (sc.expectedGrund) {
+        if (sc.expectedReason) {
           assert.equal(pFinal.handoffs[0].state, 'DISCARDED', `${tag}: state must be DISCARDED`);
-          assert.equal(pFinal.handoffs[0].reason, sc.expectedGrund, `${tag}: reason must be ${sc.expectedGrund}`);
+          assert.equal(pFinal.handoffs[0].reason, sc.expectedReason, `${tag}: reason must be ${sc.expectedReason}`);
         } else {
           assert.equal(pFinal.handoffs[0].state, 'OFFER', `${tag}: resumed call must remain OFFER`);
           assert.equal(pFinal.handoffs[0].attempt, 2, `${tag}: attempt must be 2`);
@@ -1909,7 +1909,7 @@ test('child handoff S4c: breakpoint between CHECK and first history GET, then ab
     const { routes: baseRoutes, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's4c.json', makeValidRecord());
 
     let callsAtCheck = 0;
@@ -1956,7 +1956,7 @@ test('child handoff S4d: abort after stop check before GET lets that GET run the
     const { routes: baseRoutes, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's4d-1.json', makeValidRecord());
 
     let getCount = 0;
@@ -1991,7 +1991,7 @@ test('child handoff S4d: abort after stop check before GET lets that GET run the
     const { routes: baseRoutes, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's4d-2.json', makeValidRecord());
 
     let getCount = 0;
@@ -2040,7 +2040,7 @@ test('child handoff S4e: older call whose model failure arrives after a resume w
     const { routes: baseRoutes, projFile, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's4e.json', makeValidRecord());
 
     let resumed = false;
@@ -2145,7 +2145,7 @@ test('child handoff S4g: child process exit after MODEL write -> handoff new --r
     const { routes: baseRoutes, projFile, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's4g-crash.json', makeValidRecord());
     const markerFile = path.join(ws.workDir, 's4g-marker.json');
 
@@ -2156,7 +2156,7 @@ test('child handoff S4g: child process exit after MODEL write -> handoff new --r
       WSR_ROOT: ws.root,
       WSR_MAIN_ID: mainId,
       WSR_SUCC_ID: succId,
-      WSR_MODE: 'after-modell-write',
+      WSR_MODE: 'after-model-write',
       WSR_MARKER_FILE: markerFile,
       WSR_ARGV: JSON.stringify(['handoff', 'new', seat.name, '--file', recFile, '--passcode', kw]),
     });
@@ -2195,7 +2195,7 @@ test('child handoff S4g: child process exit after MODEL write -> handoff new --r
     const { routes: baseRoutes, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's4g-stale.json', makeValidRecord());
 
     let bHandoffPosts = 0;
@@ -2246,7 +2246,7 @@ test('child handoff S4h: first poll without answer, second poll with answer, no 
     const { routes: baseRoutes, projFile, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's4h.json', makeValidRecord());
 
     let pollCount = 0;
@@ -2306,7 +2306,7 @@ test('child handoff S3k: HTTP 401 (AUTH) or NO_KEY on createWorkstream persists 
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `${mode} ask: ${JSON.stringify(rAsk.err)}`);
       await confirmAsk(ws, rAsk, { routes: baseRoutes, mainId, childId, clock });
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, `s3f-${mode}.json`, makeValidRecord());
 
       const routesFail = mode === 'AUTH'
@@ -2349,9 +2349,8 @@ test('child handoff S3k: HTTP 401 (AUTH) or NO_KEY on createWorkstream persists 
       assert.equal(hFail.reason, 'ABORTED', `${mode}: reason must be ABORTED`);
       assert.equal(hFail.startOpen, false, `${mode}: startOpen must be false`);
       assert.equal(hFail.to, null, `${mode}: to must remain null`);
-      assert.equal(hFail.seq, 1, `${mode}: nr must be 1`);
-
-      // Immediate retry at T0 (no 10-min wait, no --replace) after fixing credentials succeeds with nr 2
+      assert.equal(hFail.seq, 1, `${mode}: seq must be 1`);
+      // Immediate retry at T0 (no 10-min wait, no --replace) after fixing credentials succeeds with seq 2
       const routesRetry = {
         ...baseRoutes,
         'POST /api/v0/sessions/workstreams': { status: 201, json: { sessionId: succId, computerId: COMP_SEAT } },
@@ -2386,7 +2385,7 @@ test('child handoff S3l: HTTP 401 (AUTH) or NO_KEY during startOpen search in ha
       const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
       assert.equal(rAsk.code, EXIT.PENDING, `${mode} ask: ${JSON.stringify(rAsk.err)}`);
       await confirmAsk(ws, rAsk, { routes: baseRoutes, mainId, childId, clock });
-      const kw = parseKennwortFromOut(rAsk.out);
+      const kw = parsePasscodeFromOut(rAsk.out);
       const recFile = await writeRecordFile(ws.workDir, `s3g-${mode}.json`, makeValidRecord());
 
       // Create an UNCLEAR entry with startOpen: true
@@ -2440,7 +2439,7 @@ test('child handoff S4i: checkStop throttles directory scans within 1000 ms cach
     const { routes: baseRoutes, projFile, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's4i-throttle.json', makeValidRecord());
 
     let inVerify = false;
@@ -2520,7 +2519,7 @@ test('child handoff S4i: checkStop throttles directory scans within 1000 ms cach
     const { routes: baseRoutes, projFile, seat, mainId } = ctx;
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's4i-stop.json', makeValidRecord());
 
     let getCount = 0;

@@ -331,9 +331,9 @@ test('E4 invalid outbox entry does not block processing of a valid neighbour ent
     assert.equal(badAfter.state, 'DONE');
     assert.equal(badAfter.endState, 'FAILED(LEGACY_ENTRY)');
     assert.equal(e.posts().filter((c) => c.path.includes(badTarget)).length, 0, 'zero POST for invalid entry');
-    const alteintragLines = e.out.filter((l) => l.includes('LEGACY_ENTRY'));
-    assert.equal(alteintragLines.length, 1, `expected exactly 1 LEGACY_ENTRY line, got ${JSON.stringify(alteintragLines)}`);
-    assert.equal(alteintragLines[0].includes(badEvId), true, `sole LEGACY_ENTRY line must belong to ${badEvId}`);
+    const legacyEntryLines = e.out.filter((l) => l.includes('LEGACY_ENTRY'));
+    assert.equal(legacyEntryLines.length, 1, `expected exactly 1 LEGACY_ENTRY line, got ${JSON.stringify(legacyEntryLines)}`);
+    assert.equal(legacyEntryLines[0].includes(badEvId), true, `sole LEGACY_ENTRY line must belong to ${badEvId}`);
 
     // Valid retried neighbour gets its own open state, 1 POST, and NO LEGACY_ENTRY line.
     const goodRetryAfter = await readJson(goodRetryFile);
@@ -637,7 +637,7 @@ async function captureGeneratedPrompts() {
   // 5) Handoff ask order sent to predecessor
   await withTempHome('wsr-t1-ho-ask-', async (ws) => {
     const { seatName } = await createActiveProjectWithSeat({
-      stateDir: ws.stateDir, mainId, childId, withAnfrage: false,
+      stateDir: ws.stateDir, mainId, childId, withRequest: false,
     });
     const routes = makeSessionRoutes(
       [
@@ -683,10 +683,10 @@ test('T1 docs and project.mjs prompts document wsr messages and message-file dis
   // Concrete English message-file rules in README.md and SKILL.md
   assertConcreteMessageRules('README.md', docs['README.md']);
   assertConcreteMessageRules('SKILL.md', docs['SKILL.md']);
-  assert.match(docs['SKILL.md'], /7\s*(?:days|Tage)/i, 'SKILL.md must mention 7-day retention');
+  assert.match(docs['SKILL.md'], /7\s*days/i, 'SKILL.md must mention 7-day retention');
 
   // commands/ws-handoff.md must mention 7-day retention
-  assert.match(docs['commands/ws-handoff.md'], /7\s*(?:days|Tage)/i, 'ws-handoff.md must mention 7-day retention');
+  assert.match(docs['commands/ws-handoff.md'], /7\s*days/i, 'ws-handoff.md must mention 7-day retention');
 });
 
 test('T1 generated project.mjs start prompts (with and without agent model) and handoff ask order include wsr messages and concrete rules', { timeout: CASE_MS }, async () => {

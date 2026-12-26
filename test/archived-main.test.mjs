@@ -180,7 +180,7 @@ const FUTURE_MODEL_AT = stampAt(T0 + 30 * 24 * 60 * MIN);
 function seat(n, state) {
   const bound = state !== 'UNCLEAR' && state !== 'DRAFT';
   return {
-    roleId: uid(500 + n), name: `Kind-${n}`, source: { kind: 'existing', id: childOf(n) },
+    roleId: uid(500 + n), name: `Child-${n}`, source: { kind: 'existing', id: childOf(n) },
     sessionId: bound ? childOf(n) : null, hostComputerId: bound ? 'comp-b' : null,
     models: { orchestrator: null, agent: null }, state,
     ...(state === 'MODEL' ? { modelAt: FUTURE_MODEL_AT } : {}),
@@ -656,7 +656,7 @@ test('team release by hand before the tick: that seat keeps its one RELEASE, the
   await withRoot(async (root) => {
     const a = newHome(root);
     const p0 = await setupProject(a, ['ACTIVE', 'ACTIVE']);
-    const hand = await cli(a, ['team', 'release', 'Kind-1'], { now: NOW, ownId: MAIN, routes: { [`POST ${msgsPath(childOf(1))}`]: { status: 200, json: {} } } });
+    const hand = await cli(a, ['team', 'release', 'Child-1'], { now: NOW, ownId: MAIN, routes: { [`POST ${msgsPath(childOf(1))}`]: { status: 200, json: {} } } });
     assert.equal(hand.code, EXIT.OK, JSON.stringify(hand.err));
     archiveMain(a);
     const r = await tick(root, a, { now: NOW + MIN, routes: archivedRoutes([childOf(1), childOf(2)]) });
@@ -684,7 +684,7 @@ test('commands by hand after the tick: team release, project close and team add 
     const later = NOW + 30 * 1000;
     const textFile = path.join(root, 'work.txt');
     fs.writeFileSync(textFile, 'task');
-    const rel = await cli(a, ['team', 'release', 'Kind-2'], { now: later, ownId: MAIN, routes });
+    const rel = await cli(a, ['team', 'release', 'Child-2'], { now: later, ownId: MAIN, routes });
     const close = await cli(a, ['project', 'close'], { now: later, ownId: MAIN, routes });
     const add = await cli(a, ['team', 'add', '--existing', uid(30), '--model', 'unchanged', '--text-file', textFile], { now: later, ownId: MAIN, routes });
     for (const [what, x] of [['team release', rel], ['project close', close], ['team add', add]]) {
@@ -785,7 +785,7 @@ test('seat reaches MODEL after the closing decision: team continue exits 7 and l
     const lateSeat = { ...seat(2, 'MODEL'), models: { orchestrator: 'model-a', agent: null }, modelAt: stampAt(NOW) };
     writeProject(a, { ...cur, slots: [...cur.slots, lateSeat] });
 
-    const cont = await cli(a, ['team', 'continue', 'Kind-2', '--force'], {
+    const cont = await cli(a, ['team', 'continue', 'Child-2', '--force'], {
       now: NOW + MIN,
       ownId: MAIN,
       routes: modelCheckRoutes(childOf(2), 'model-a'),
@@ -823,7 +823,7 @@ test('team resolve racing the closing decision: refused in the runTeamManage loc
     const s1 = seatOf(p0, 1);
     const slot8 = s1.roleId.slice(0, 8).toLowerCase();
     const candidateId = uid(31);
-    const markedTitle = `Kind-1 [wsr:${slot8}]`;
+    const markedTitle = `Child-1 [wsr:${slot8}]`;
     let injected = false;
     const routes = {
       [`GET ${HOME_PATH}`]: {
@@ -835,7 +835,7 @@ test('team resolve racing the closing decision: refused in the runTeamManage loc
         json: { sessionId: candidateId, title: markedTitle, status: 'running', computerId: 'comp-a' },
       },
     };
-    const res = await cli(a, ['team', 'resolve', 'Kind-1', '--session', candidateId], {
+    const res = await cli(a, ['team', 'resolve', 'Child-1', '--session', candidateId], {
       now: NOW,
       ownId: MAIN,
       routes,
@@ -933,7 +933,7 @@ test('team continue racing the closing decision at model PATCH: refused in runAs
     const s1 = { ...seatOf(p0, 1), models: { orchestrator: 'model-a', agent: null }, reason: 'CHECK_TIMEOUT' };
     writeProject(a, { ...p0, slots: [s1] });
     let injected = false;
-    const res = await cli(a, ['team', 'continue', 'Kind-1', '--force'], {
+    const res = await cli(a, ['team', 'continue', 'Child-1', '--force'], {
       now: NOW,
       ownId: MAIN,
       routes: modelCheckRoutes(childOf(1), 'model-a'),
@@ -1077,7 +1077,7 @@ test('closing project refuses team continue and team resolve with CLOSING while 
     const pBefore = readProject(a, p0.projectId);
     const slot8 = seatOf(pBefore, 2).roleId.slice(0, 8).toLowerCase();
     const candId = uid(34);
-    const markedTitle = `Kind-2 [wsr:${slot8}]`;
+    const markedTitle = `Child-2 [wsr:${slot8}]`;
     const routes = {
       [`GET ${HOME_PATH}`]: {
         status: 200,
@@ -1094,26 +1094,26 @@ test('closing project refuses team continue and team resolve with CLOSING while 
       ...modelCheckRoutes(childOf(1), 'model-a'),
     };
 
-    const cont = await cli(a, ['team', 'continue', 'Kind-1', '--force'], { now: NOW, ownId: MAIN, routes });
+    const cont = await cli(a, ['team', 'continue', 'Child-1', '--force'], { now: NOW, ownId: MAIN, routes });
     assert.equal(cont.code, EXIT.REJECTED, `team continue on a closing project must exit 7: ${JSON.stringify(cont)}`);
     assert.ok(cont.err.some((l) => l.startsWith('CLOSING')), `team continue on a closing project must report CLOSING: ${JSON.stringify(cont.err)}`);
     assert.equal(posts(cont).length, 0, `team continue on a closing project must make no PATCH or POST: ${JSON.stringify(cont.calls)}`);
     assert.deepEqual(readProject(a, p0.projectId), pBefore, 'team continue on a closing project must leave seats unchanged');
 
-    const resv = await cli(a, ['team', 'resolve', 'Kind-2', '--session', candId], { now: NOW, ownId: MAIN, routes });
+    const resv = await cli(a, ['team', 'resolve', 'Child-2', '--session', candId], { now: NOW, ownId: MAIN, routes });
     assert.equal(resv.code, EXIT.REJECTED, `team resolve on a closing project must exit 7: ${JSON.stringify(resv)}`);
     assert.ok(resv.err.some((l) => l.startsWith('CLOSING')), `team resolve on a closing project must report CLOSING: ${JSON.stringify(resv.err)}`);
     assert.equal(posts(resv).length, 0, `team resolve on a closing project must make no PATCH or POST: ${JSON.stringify(resv.calls)}`);
     assert.deepEqual(readProject(a, p0.projectId), pBefore, 'team resolve on a closing project must leave seats unchanged');
 
-    const sh = await cli(a, ['team', 'show', 'Kind-2'], { now: NOW, ownId: MAIN, routes });
+    const sh = await cli(a, ['team', 'show', 'Child-2'], { now: NOW, ownId: MAIN, routes });
     assert.equal(sh.code, EXIT.OK, `team show must stay allowed (exit 0) on a closing project: ${JSON.stringify(sh)}`);
 
-    const cn = await cli(a, ['team', 'cancel', 'Kind-3'], { now: NOW, ownId: MAIN, routes });
+    const cn = await cli(a, ['team', 'cancel', 'Child-3'], { now: NOW, ownId: MAIN, routes });
     assert.equal(cn.code, EXIT.OK, `team cancel of DRAFT seat must stay allowed (exit 0) on a closing project: ${JSON.stringify(cn)}`);
     assert.equal(seatOf(readProject(a, p0.projectId), 3).state, 'DISCARDED', 'team cancel must move DRAFT seat to DISCARDED');
 
-    const dr = await cli(a, ['team', 'drop', 'Kind-2'], { now: NOW, ownId: MAIN, routes });
+    const dr = await cli(a, ['team', 'drop', 'Child-2'], { now: NOW, ownId: MAIN, routes });
     assert.equal(dr.code, EXIT.OK, `team drop of UNCLEAR seat must stay allowed (exit 0) on a closing project: ${JSON.stringify(dr)}`);
     assert.equal(seatOf(readProject(a, p0.projectId), 2).state, 'DISCARDED', 'team drop must move UNCLEAR seat to DISCARDED');
   });
@@ -1479,7 +1479,7 @@ const modelCheckScenarios = [
       const s = seatOf(p0, 1);
       writeProject(a, { ...p0, slots: [{ ...s, models: { orchestrator: 'model-a', agent: null } }] });
       const child = childOf(1);
-      return { p0, child, argv: ['team', 'continue', 'Kind-1', '--force'], routes: modelCheckRoutes(child, 'model-a') };
+      return { p0, child, argv: ['team', 'continue', 'Child-1', '--force'], routes: modelCheckRoutes(child, 'model-a') };
     },
   },
   {
@@ -1651,7 +1651,7 @@ test('team continue racing closing between pre-check and modelAt stamp exits 7 w
 
     const locksDir = path.resolve(path.join(stateDirOf(a), 'locks'));
     let injected = false;
-    const res = await cli(a, ['team', 'continue', 'Kind-1', '--force'], {
+    const res = await cli(a, ['team', 'continue', 'Child-1', '--force'], {
       now: NOW,
       ownId: MAIN,
       routes: modelCheckRoutes(childOf(1), 'model-a'),
@@ -1685,7 +1685,7 @@ test('team continue racing closing after stamping modelAt and before PATCH exits
     writeProject(a, { ...p0, slots: [s1] });
 
     let injected = false;
-    const res = await cli(a, ['team', 'continue', 'Kind-1', '--force'], {
+    const res = await cli(a, ['team', 'continue', 'Child-1', '--force'], {
       now: NOW,
       ownId: MAIN,
       routes: modelCheckRoutes(childOf(1), 'model-a'),
@@ -2256,7 +2256,7 @@ test('slot-phase retry re-checks closing under lock: due WORK and ANSWER retries
     };
 
     // Race case: closing committed after slot selection and before the slot-phase lock.
-    const raced = await runCase('retry-aktiv-race', true);
+    const raced = await runCase('retry-active-race', true);
     assert.equal(raced.seamHits, 1, `seam must fire exactly once before slot-phase lock, got ${raced.seamHits}`);
     assert.equal(raced.closingAtSeam, undefined, 'project must not yet be closing when seam fires');
     assert.equal(raced.workAttemptsAtSeam, 1, 'due WORK must still have only its initial attempt when seam fires');
@@ -2279,7 +2279,7 @@ test('slot-phase retry re-checks closing under lock: due WORK and ANSWER retries
     assert.equal(seatOf(pAfter, 2).state, 'RELEASING', 'seat 2 must move to RELEASING');
 
     // Control case: same setup and seam position without injecting closing retries both WORK and ANSWER.
-    const ctrl = await runCase('retry-aktiv-control', false);
+    const ctrl = await runCase('retry-active-control', false);
     assert.equal(ctrl.seamHits, 1, 'control seam must fire exactly once');
     assert.equal(ctrl.closingAtSeam, undefined, 'control project must not be closing at seam');
     assert.equal(ctrl.workAttemptsAtSeam, 1, 'control WORK must have 1 attempt at seam');
@@ -3187,7 +3187,7 @@ test('model check lock holds across 405 transport fallback to execute so a racin
     let during;
     let atFallback;
     let checkBody;
-    const r = await cli(h, ['team', 'continue', 'Kind-1', '--force'], {
+    const r = await cli(h, ['team', 'continue', 'Child-1', '--force'], {
       ownId: MAIN,
       routes: {
         [`PATCH ${detailPath(child)}`]: { status: 200 },

@@ -232,7 +232,7 @@ function makeValidRecord() {
   };
 }
 
-function parseKennwortFromOut(outLines) {
+function parsePasscodeFromOut(outLines) {
   const m = outLines.join('\n').match(/\bpasscode=(handoff-[0-9a-f]{8}-[0-9a-f]{8})\b/i);
   assert.ok(m, `expected passcode= in stdout, got: ${JSON.stringify(outLines)}`);
   return m[1];
@@ -379,7 +379,7 @@ test('child handoff S8a: abort in all 5 open states -> DISCARDED(ABORTED) + open
       const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
       assertStateInTemp(ws.root, ['handoff', 'ask', seat.name], eAsk.deps);
       assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING, `${state} ask: ${JSON.stringify(eAsk.err)}`);
-      const kw = parseKennwortFromOut(eAsk.out);
+      const kw = parsePasscodeFromOut(eAsk.out);
       const recFile = path.join(ws.workDir, `s8a-${state}.json`);
       await writeJson(recFile, makeValidRecord());
 
@@ -464,7 +464,7 @@ test('child handoff S8b: late HANDOFF_OK after abort -> NACK HANDOFF_DISCARDED, 
 
     const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
     assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING, JSON.stringify(eAsk.err));
-    const kw = parseKennwortFromOut(eAsk.out);
+    const kw = parsePasscodeFromOut(eAsk.out);
     const recFile = path.join(ws.workDir, 's8b.json');
     await writeJson(recFile, makeValidRecord());
 
@@ -531,7 +531,7 @@ test('child handoff S8c: overlapping HANDOFF_OK and abort under OS lock -> exact
 
       const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
       assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING, `${winner} ask: ${JSON.stringify(eAsk.err)}`);
-      const kw = parseKennwortFromOut(eAsk.out);
+      const kw = parsePasscodeFromOut(eAsk.out);
       const recFile = path.join(ws.workDir, `s8c-${winner}.json`);
       await writeJson(recFile, makeValidRecord());
 
@@ -648,7 +648,7 @@ test('child handoff S8d: abort without open handoff and after SWITCHED -> NO_HAN
     // 2) After SWITCHED -> NO_HANDOFF (7), 0 HTTP, byte-identical
     const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 310 });
     assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING);
-    const kw = parseKennwortFromOut(eAsk.out);
+    const kw = parsePasscodeFromOut(eAsk.out);
     const recFile = path.join(ws.workDir, 's8d.json');
     await writeJson(recFile, makeValidRecord());
     const newRoutes = {
@@ -699,7 +699,7 @@ test('child handoff S10a: wsr handoff (L1) preserves existing OFFER/RECORD lines
 
     const eAsk = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
     assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING, JSON.stringify(eAsk.err));
-    const kw = parseKennwortFromOut(eAsk.out);
+    const kw = parsePasscodeFromOut(eAsk.out);
     const recFile = path.join(ws.workDir, 's10-exist.json');
     await writeJson(recFile, makeValidRecord());
 
@@ -739,7 +739,7 @@ test('child handoff S10a: wsr handoff (L1) preserves existing OFFER/RECORD lines
     assert.ok(ackAskPost, 'expected ACK for ask WORK');
     const rMainAsk = await deliverText(ws.mainHome, ws.workDir, mainId, ackAskPost.body.text, { routes: baseRoutes, clock, uuidStart: 310 });
     assert.equal(rMainAsk.code, EXIT.OK, JSON.stringify(rMainAsk.err));
-    const kw = parseKennwortFromOut(eAsk.out);
+    const kw = parsePasscodeFromOut(eAsk.out);
     const recFile = path.join(ws.workDir, 's10-new.json');
     await writeJson(recFile, makeValidRecord());
 

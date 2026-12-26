@@ -636,58 +636,58 @@ test('v5 missing or broken plugin.json never fails host set, status, or tick and
   });
 });
 
-test('v5 forward-only codeVersion: alternating neu (2.1.0) -> alt (1.5.0) -> neu (2.1.0) preserves higher version and switchNotice and notifies once', { timeout: CASE_MS }, async () => {
+test('v5 forward-only codeVersion: alternating new (2.1.0) -> old (1.5.0) -> new (2.1.0) preserves higher version and switchNotice and notifies once', { timeout: CASE_MS }, async () => {
   await withRoot(async (root) => {
-    const neuCli = copyPluginCli(root, 'neu-210', { version: '2.1.0' });
-    const altCli = copyPluginCli(root, 'alt-150', { version: '1.5.0' });
-    const home = newHome(root, 'alt-neu-alt');
+    const newCli = copyPluginCli(root, 'new-210', { version: '2.1.0' });
+    const oldCli = copyPluginCli(root, 'old-150', { version: '1.5.0' });
+    const home = newHome(root, 'old-new-old');
     const sdir = stateDirOf(home);
     writeFileRel(sdir, 'format.json', { formatVersion: stateMod.FORMAT_VERSION, stateDirId: uid(62), codeVersion: '1.0.0' });
 
-    // 1) neu (2.1.0) runs tick: updates codeVersion to 2.1.0, sets switchNotice: true, 0 stderr.
-    const tNeu = await runWsr(root, home, ['tick'], { cliUrl: neuCli });
-    assert.equal(tNeu.code, EXIT.OK, show(tNeu));
-    assert.equal(tNeu.stdout + tNeu.stderr, '', show(tNeu));
-    const fmtAfterNeuTick = readFormatJson(home);
-    assert.equal(fmtAfterNeuTick.formatVersion, stateMod.FORMAT_VERSION);
-    assert.equal(fmtAfterNeuTick.codeVersion, '2.1.0');
-    assert.equal(fmtAfterNeuTick.switchNotice, true);
+    // 1) new (2.1.0) runs tick: updates codeVersion to 2.1.0, sets switchNotice: true, 0 stderr.
+    const tNew = await runWsr(root, home, ['tick'], { cliUrl: newCli });
+    assert.equal(tNew.code, EXIT.OK, show(tNew));
+    assert.equal(tNew.stdout + tNew.stderr, '', show(tNew));
+    const fmtAfterNewTick = readFormatJson(home);
+    assert.equal(fmtAfterNewTick.formatVersion, stateMod.FORMAT_VERSION);
+    assert.equal(fmtAfterNewTick.codeVersion, '2.1.0');
+    assert.equal(fmtAfterNewTick.switchNotice, true);
 
-    const snapBeforeAlt = snapshotBytes(sdir);
+    const snapBeforeOld = snapshotBytes(sdir);
 
-    // 2) alt (1.5.0) runs tick and then status: codeVersion stays 2.1.0, switchNotice stays true, 0 writes, 0 notices.
-    const tAlt = await runWsr(root, home, ['tick'], { cliUrl: altCli });
-    assert.equal(tAlt.code, EXIT.OK, show(tAlt));
-    assert.equal(tAlt.stdout + tAlt.stderr, '', show(tAlt));
-    assert.equal(tAlt.result?.writes, 0, show(tAlt));
-    assert.deepEqual(snapshotBytes(sdir), snapBeforeAlt);
+    // 2) old (1.5.0) runs tick and then status: codeVersion stays 2.1.0, switchNotice stays true, 0 writes, 0 notices.
+    const tOld = await runWsr(root, home, ['tick'], { cliUrl: oldCli });
+    assert.equal(tOld.code, EXIT.OK, show(tOld));
+    assert.equal(tOld.stdout + tOld.stderr, '', show(tOld));
+    assert.equal(tOld.result?.writes, 0, show(tOld));
+    assert.deepEqual(snapshotBytes(sdir), snapBeforeOld);
 
-    const sAlt = await runWsr(root, home, ['status'], { cliUrl: altCli });
-    assert.equal(sAlt.code, EXIT.OK, show(sAlt));
-    assert.equal(sAlt.stderr, '', show(sAlt));
-    assert.equal(noticeLines(sAlt.stdout + sAlt.stderr).length, 0, show(sAlt));
-    assert.equal(sAlt.result?.writes, 0, show(sAlt));
-    assert.deepEqual(snapshotBytes(sdir), snapBeforeAlt);
+    const sOld = await runWsr(root, home, ['status'], { cliUrl: oldCli });
+    assert.equal(sOld.code, EXIT.OK, show(sOld));
+    assert.equal(sOld.stderr, '', show(sOld));
+    assert.equal(noticeLines(sOld.stdout + sOld.stderr).length, 0, show(sOld));
+    assert.equal(sOld.result?.writes, 0, show(sOld));
+    assert.deepEqual(snapshotBytes(sdir), snapBeforeOld);
     assert.equal(readFormatJson(home).codeVersion, '2.1.0');
     assert.equal(readFormatJson(home).switchNotice, true);
 
-    // 3) neu (2.1.0) runs status: prints UPDATE_NOTICE exactly once on stderr, clears switchNotice, codeVersion stays 2.1.0.
-    const sNeu1 = await runWsr(root, home, ['status'], { cliUrl: neuCli });
-    assert.equal(sNeu1.code, EXIT.OK, show(sNeu1));
-    assert.equal(noticeLines(sNeu1.stdout).length, 0, 'notice must not go to stdout');
-    assert.equal(noticeLines(sNeu1.stderr).length, 1, `expected 1 notice on stderr: ${show(sNeu1)}`);
-    const fmtAfterNeuStatus = readFormatJson(home);
-    assert.equal(fmtAfterNeuStatus.formatVersion, stateMod.FORMAT_VERSION);
-    assert.equal(fmtAfterNeuStatus.codeVersion, '2.1.0');
-    assert.equal(Object.prototype.hasOwnProperty.call(fmtAfterNeuStatus, 'switchNotice'), false, 'switchNotice must be cleared');
+    // 3) new (2.1.0) runs status: prints UPDATE_NOTICE exactly once on stderr, clears switchNotice, codeVersion stays 2.1.0.
+    const sNew1 = await runWsr(root, home, ['status'], { cliUrl: newCli });
+    assert.equal(sNew1.code, EXIT.OK, show(sNew1));
+    assert.equal(noticeLines(sNew1.stdout).length, 0, 'notice must not go to stdout');
+    assert.equal(noticeLines(sNew1.stderr).length, 1, `expected 1 notice on stderr: ${show(sNew1)}`);
+    const fmtAfterNewStatus = readFormatJson(home);
+    assert.equal(fmtAfterNewStatus.formatVersion, stateMod.FORMAT_VERSION);
+    assert.equal(fmtAfterNewStatus.codeVersion, '2.1.0');
+    assert.equal(Object.prototype.hasOwnProperty.call(fmtAfterNewStatus, 'switchNotice'), false, 'switchNotice must be cleared');
 
-    // 4) neu (2.1.0) runs status again: 0 notices, 0 writes, codeVersion stays 2.1.0.
+    // 4) new (2.1.0) runs status again: 0 notices, 0 writes, codeVersion stays 2.1.0.
     const snapDone = snapshotBytes(sdir);
-    const sNeu2 = await runWsr(root, home, ['status'], { cliUrl: neuCli });
-    assert.equal(sNeu2.code, EXIT.OK, show(sNeu2));
-    assert.equal(sNeu2.stderr, '', show(sNeu2));
-    assert.equal(noticeLines(sNeu2.stdout + sNeu2.stderr).length, 0, show(sNeu2));
-    assert.equal(sNeu2.result?.writes, 0, show(sNeu2));
+    const sNew2 = await runWsr(root, home, ['status'], { cliUrl: newCli });
+    assert.equal(sNew2.code, EXIT.OK, show(sNew2));
+    assert.equal(sNew2.stderr, '', show(sNew2));
+    assert.equal(noticeLines(sNew2.stdout + sNew2.stderr).length, 0, show(sNew2));
+    assert.equal(sNew2.result?.writes, 0, show(sNew2));
     assert.deepEqual(snapshotBytes(sdir), snapDone);
     assert.equal(readFormatJson(home).codeVersion, '2.1.0');
   });

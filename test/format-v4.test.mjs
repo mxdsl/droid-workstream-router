@@ -144,7 +144,7 @@ async function writeFullVersionedState(stateDir, version, {
 // S12c: A1 — wsr status without target and without --dry creates missing state
 // ===========================================================================
 
-test('sofort S12c: wsr status on missing state takes OS lock, creates format.json (format 4) and nothing else, prints no open events; second call changes nothing', { skip: !OS_LOCK && 'needs an OS lock' }, async () => {
+test('force S12c: wsr status on missing state takes OS lock, creates format.json (format 4) and nothing else, prints no open events; second call changes nothing', { skip: !OS_LOCK && 'needs an OS lock' }, async () => {
   await withTempHome(async (tmp) => {
     const e1 = makeEnv(tmp);
     const stateDir = assertStateInTemp(tmp, ['status'], e1.deps);
@@ -207,7 +207,7 @@ test('sofort S12c: wsr status on missing state takes OS lock, creates format.jso
 // S12d: A1 race — marker appears between first check and OS lock
 // ===========================================================================
 
-test('sofort S12d: wsr status re-reads format.json under lock when a current-format marker appears before lock acquisition (preserves stateDirId)', { skip: !OS_LOCK && 'needs an OS lock' }, async () => {
+test('force S12d: wsr status re-reads format.json under lock when a current-format marker appears before lock acquisition (preserves stateDirId)', { skip: !OS_LOCK && 'needs an OS lock' }, async () => {
   await withTempHome(async (tmp) => {
     const racedStateDirId = uid(700 + FORMAT_VERSION);
     const stateDir = path.join(tmp, STATE_DIR_NAME);
@@ -251,7 +251,7 @@ test('sofort S12d: wsr status re-reads format.json under lock when a current-for
 // S12e-f: A2 — commands that must NOT create a missing state directory
 // ===========================================================================
 
-test('sofort S12e: without state dir, status <target>, own model set --dry, and tick create no state directory (controls)', async () => {
+test('force S12e: without state dir, status <target>, own model set --dry, and tick create no state directory (controls)', async () => {
   const ownId = uid(1), targetId = uid(2);
 
   // 1) status <target>
@@ -290,7 +290,7 @@ test('sofort S12e: without state dir, status <target>, own model set --dry, and 
   });
 });
 
-test('sofort S12f: without state dir, model set (with --force, own session, --dry --force) and M4 rejection create no state directory', async () => {
+test('force S12f: without state dir, model set (with --force, own session, --dry --force) and M4 rejection create no state directory', async () => {
   const ownId = uid(1), targetId = uid(2);
 
   // 1) model set foreign with --force (PATCH + CHECK via stub)
