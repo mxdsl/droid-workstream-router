@@ -5,6 +5,9 @@ section to `## v<version>`.
 
 ## Unreleased
 
+- Fixed: the recovery commands that `wsr handoff new` prints quote seat names, and on Windows also paths and names with
+  typographic quotes, so that they can be run as shown.
+
 ## v2.11.0
 
 Changes since v2.10.4:

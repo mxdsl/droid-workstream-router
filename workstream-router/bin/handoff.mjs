@@ -78,7 +78,9 @@ const handoffBrief = (agentModel, key) => redact([
 const quoteFileArg = (file, platform = process.platform) => {
   const safe = platform === 'win32' ? /^[A-Za-z0-9_./:\\-]+$/ : /^[A-Za-z0-9_./:-]+$/;
   if (safe.test(file)) return file;
-  return platform === 'win32' ? `'${file.replace(/'/g, "''")}'` : `'${file.replace(/'/g, "'\\''")}'`;
+  return platform === 'win32'
+    ? `'${file.replace(/['\u2018-\u201b]/g, '$&$&')}'`
+    : `'${file.replace(/'/g, "'\\''")}'`;
 };
 export const markerOf = (h) => (h?.started ? `[wsr:${h.roleId.slice(0, 8).toLowerCase()}/${h.kind === 'main' ? 'm' : ''}${h.seq}]` : null);
 
@@ -619,6 +621,7 @@ async function runHandoffNew(ctx, key) {
     p = putRole({ ...p, handoffs: [...(p.handoffs ?? []), hNew] }, { ...seat, handoffSeq: seq });
     await writeProj(sdir, p, d);
     const fileArg = quoteFileArg(opts.file, d.platform);
+    const seatArg = isMain ? null : quoteFileArg(opts.seat, d.platform);
     try {
       const title = isMain
         ? `${cleanProjectName(redact(p.name, key).replace(LONE_SURROGATE_RE, ' '), p.projectId)} main ${markerOf(hNew)}`
@@ -646,7 +649,7 @@ async function runHandoffNew(ctx, key) {
         await writeProj(sdir, { ...p, handoffs: putBy(p.handoffs, hRef, 'handoffId') }, d);
         lines.push(isMain
           ? `handoff ${handoffId.slice(0, 8)}: start refused; this session stays the main; try again later`
-          : `handoff ${handoffId.slice(0, 8)}: start refused; ask the user to create a workstream on that computer, then run \`wsr handoff start ${opts.seat} --to <id> --file ${fileArg} --passcode ${opts.passcode}\``);
+          : `handoff ${handoffId.slice(0, 8)}: start refused; ask the user to create a workstream on that computer, then run \`wsr handoff start ${seatArg} --to <id> --file ${fileArg} --passcode ${opts.passcode}\``);
         return { phase: 'done', handoff: hRef, exit: 1, lines };
       }
     }
@@ -655,7 +658,7 @@ async function runHandoffNew(ctx, key) {
     const afterIso = new Date(Date.parse(hNew.createdAt) + SEARCH_WAIT_MS).toISOString();
     lines.push(isMain
       ? ('handoff ' + handoffId.slice(0, 8) + ': start unclear; do not start again; after ' + afterIso + ' run `wsr handoff new --main --file <path> --replace`, which looks for the session first').replace('<path>', () => fileArg)
-      : `handoff ${handoffId.slice(0, 8)}: start unclear; do not start again; after ${afterIso} run \`wsr handoff new ${opts.seat} --file ${fileArg} --passcode ${opts.passcode} --replace\`, which looks for the session first`);
+      : `handoff ${handoffId.slice(0, 8)}: start unclear; do not start again; after ${afterIso} run \`wsr handoff new ${seatArg} --file ${fileArg} --passcode ${opts.passcode} --replace\`, which looks for the session first`);
     return { phase: 'done', handoff: hUnk, exit: 3, lines };
   });
 
