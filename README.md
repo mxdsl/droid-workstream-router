@@ -40,11 +40,27 @@ You need Node.js and a Factory API key ([requirements](#requirements)).
 1. Add the marketplace and install the plugin:
 
    ```sh
-   droid plugin marketplace add mxdsl/droid-workstream-router
-   droid plugin install workstream-router@droid-workstream-router --scope user
+   droid plugin marketplace add 'mxdsl/droid-workstream-router#release'
+   droid plugin install workstream-router@droid-workstream-router@release --scope user
    ```
 
 2. Set `FACTORY_API_KEY` (see [API key](#api-key)), then restart the Factory app.
+
+The `release` branch holds the latest release; `main` is the development branch. To update an install:
+
+```sh
+droid plugin marketplace update droid-workstream-router@release
+droid plugin update workstream-router@droid-workstream-router@release
+```
+
+If you installed from `main` (plugin `workstream-router@droid-workstream-router`), switch once, then restart the Factory app. The state directory stays. If you use the [auto-updater](#update-notices), turn marketplace auto-update off again in `/plugins` afterwards.
+
+```sh
+droid plugin uninstall workstream-router@droid-workstream-router --scope user
+droid plugin marketplace remove droid-workstream-router
+droid plugin marketplace add 'mxdsl/droid-workstream-router#release'
+droid plugin install workstream-router@droid-workstream-router@release --scope user
+```
 
 ## Your first project
 
@@ -175,6 +191,7 @@ When installed from a GitHub-backed Droid plugin marketplace, `wsr status` (with
   Droid only refreshes marketplace plugins at session start outside its 6-hour freshness window, so restarting a session alone may not fetch a newly published update immediately; run the manual commands above and then restart active sessions to load the new version.
 - To disable update checks and notices completely, set `WSR_UPDATE_CHECK=off` (also accepts `0`, `false`, or `no`).
 
+An optional auto-updater is available at `workstream-router/updater/auto-update.mjs` (Windows and macOS, for installs from `#release`): install it with `node <installPath>/updater/auto-update.mjs install` (run `install` again after changing the Node version, for example when using `nvm` where there is no stable node path), and complete the one-time step in `/plugins` of turning marketplace auto-update off so Droid does not bypass the updater's format and manual-upgrade guards. By default it checks hourly and applies safe updates during the `03:00-05:00` local time window configured in `config.json` inside the `.droid-workstream-router-updater` folder in your home directory, recording each run in `log.jsonl` in that same folder (on Windows, Task Scheduler always shows `0` as the last result, so alerts appear only in `~/.droid-workstream-router-updater/log.jsonl`). Pause it with `node <home>/.droid-workstream-router-updater/auto-update.mjs disable`, resume it with `node <home>/.droid-workstream-router-updater/auto-update.mjs enable`, or remove the scheduled job and updater folder with `node <home>/.droid-workstream-router-updater/auto-update.mjs uninstall` (replacing `<home>` with your home directory, such as `$HOME` in PowerShell or `~` in bash/zsh), and restart active sessions after an applied update to load the new version.
 
 ## Upgrading from 1.0.0
 
@@ -249,7 +266,7 @@ The slash commands use the `workstream-router` skill, which runs the router's co
 
 ## Model switching & rollout
 
-- **Own session vs. foreign session:** `wsr model set` on the calling session (`FACTORY_SESSION_ID`) switches immediately without `--force` and without a `CHECK` message. Every path that patches another session (`wsr model set` on a foreign target, `wsr team add --existing` with a model other than `unchanged`, and `wsr team continue`) requires `--force`; without it, the command exits `7` (`REQUIRES_FORCE:`) before touching state or HTTP. Ask the user once (naming the risk that a running task may be lost or steps repeated) before running with `--force`, unless the user already approved it for that case. The only exceptions without an extra prompt are the first run of `wsr team add --template` (the new workstream only holds the wait brief) and the wait-brief instruction to run `wsr model set <agentSession> <agentModel> --force` once right after starting an agent. `wsr tick` never patches; after the wait window it moves phaseless `MODEL` seats to `MODEL_FAILED` (`REQUIRES_FORCE`) and notifies the main. `wsr team drop` needs no prompt.
+- **Own session vs. foreign session:** `wsr model set` on the calling session (`FACTORY_SESSION_ID`) switches immediately without `--force` and without a `CHECK` message. Every path that patches another session (`wsr model set` on a foreign target, `wsr team add --existing` with a model other than `unchanged`, and `wsr team continue`) requires `--force`; without it, the command exits `7` (`REQUIRES_FORCE:`) before touching state or HTTP. Ask the user once (naming the risk that a running task may be lost or steps repeated) before running with `--force`, unless the user already approved it for that case. The only exceptions without an extra prompt are the first run of `wsr team add --template` (the new workstream only holds the wait brief) and the wait-brief instruction to run `wsr model set <agentSession> <agentModel> --force` once right after starting an agent. `wsr tick` never patches; after the wait window it moves `MODEL` seats to `MODEL_FAILED` (`REQUIRES_FORCE`) and notifies the main. `wsr team drop` needs no prompt.
 - **State directory creation:** A missing `~/.droid-workstream-router` directory is created by `wsr status` (without `<target>` and without `--dry`), `wsr messages` (without `--dry`), and state-writing commands (`wsr start`, `team add`, `host set`, `send`, `receive`, and other writing project commands); `wsr model set` (including `CHECK`), `wsr status <target>`, `--dry`, `REQUIRES_FORCE` rejections, and `wsr tick` do not create a missing state directory.
 
 ## Archived main & state format
@@ -266,7 +283,7 @@ When the main workstream of an open project is archived, the next `wsr tick` on 
 
 ## Rollback
 
-Revert the squash commit of the pull request that added the plugin, or run `wsr uninstall` when this computer has no active project and no membership. Before that, `release`, `cancel` or `drop` every seat and run `wsr project close`. The state directory stays; older versions do not read it. Removing the plugin with `droid plugin uninstall` past the router comes with no guarantee. Archived sessions cannot be brought back.
+Revert the squash commit of the pull request that added the plugin, or run `wsr uninstall` when this computer has no active project and no membership. Before that, `release`, `cancel` or `drop` every seat and run `wsr project close`. The state directory stays; older versions do not read it. Removing the plugin with `droid plugin uninstall` past the router comes with no guarantee. `wsr uninstall` removes the plugin id of the marketplace the running router was installed from; if it cannot tell, it changes nothing and names the manual command. It does not remove the auto-updater, so `uninstall` the updater first if you installed it. Archived sessions cannot be brought back.
 
 ## Trust boundary
 
@@ -300,6 +317,24 @@ Exit 7 `LOCK_BUSY`: another `wsr` is currently writing; repeat the same command 
 Limits of the lock on Linux: it is an abstract Unix socket, which belongs to one network namespace. Containers with their own network namespace do not see each other's lock, so never let them share a state directory. The lock also works only on one computer and is named after the real path of the state directory: do not use one state directory from several computers over a network file system, or under two paths through a bind mount. Any local user can take the name of the socket and so block `wsr` with `LOCK_BUSY`; this gives no access to the state.
 
 </details>
+
+## Contributing
+
+`main` is the development branch. Run `node --test` (Node.js 18 or newer, on Linux 20.8 or newer), then open a pull request against `main`. The `ci-gate` check must pass. Note user-facing changes in `CHANGELOG.md` under "Unreleased".
+
+## Releases
+
+For maintainers, who need `git` push access and a logged-in `gh`:
+
+1. In a pull request, set `version` in `workstream-router/.factory-plugin/plugin.json` and rename the "Unreleased" notes in `CHANGELOG.md` to `## v<version>`.
+2. After the merge and a successful `ci-gate` on `main`, check out that commit with a clean working tree.
+3. Run `node scripts/release.mjs` for a dry run, then `node scripts/release.mjs --publish`. This pushes the annotated tag `v<version>` and the `release` branch together, never forced.
+
+The auto-updater applies a release on its own. A change of `FORMAT_VERSION`, or anything else that needs manual upgrade steps, therefore sets `wsrUpgrade` in `plugin.json`:
+
+- Its value is the version of the release that ships the change, higher than every published version. Check that before releasing.
+- Later releases keep the marker. New manual steps raise it; it is never lowered or removed.
+- `"wsrUpgrade": "manual"` blocks every machine. Use it only while no version can be named, then replace it with one.
 
 ## License
 

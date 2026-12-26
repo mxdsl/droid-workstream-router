@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_TIMEOUT_MS, RestError, redact } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, UsageError, eqId, isPlainObject, isProjectLocked, outboxEventPath,
+  FORMAT_VERSION, StateError, UsageError, assertMayWrite, assertNotLocked, eqId, isPlainObject,
+  isProjectLocked, isProjectOpen, mayEndDeadline, mayWrite, outboxEventPath,
   pathMod, readJsonOrNull, sessionPath, updateJson, withState,
 } from './state.mjs';
 import {
@@ -15,8 +16,8 @@ import {
   assertNoOpenMainHandoff, assertNotOccupied, assignDeadlineMs, checkOwnership, cleanProjectName,
   cleanTitle, discardOpenHandoffs, endHeldEvents, fail, findRole, findSeat, findSlot,
   isDecisiveReply, isEventHeldForSeat, isMainOrPrev, isMainRole,
-  isMainSwitchUnconfirmed, isUnresolvedCopy, keyOf, listHostWorkstreams, lockMain,
-  lockProj, makeSlotEv, maybeCompleteMainHandoffs, nonEmpty, openCopiesOf, openHandoffOf, openProjects, planned, putEv,
+  keyOf, listHostWorkstreams, lockMain,
+  lockProj, makeReleaseEv, makeSlotEv, maybeCompleteMainHandoffs, nonEmpty, openCopiesOf, openHandoffOf, openProjects, planned, putEv,
   putRole, putSlot, readProject, readSessionHost, requireMain, saveRole, saveSlot,
   scanProjects, slot8Of, stateOf, writeProj,
 } from './project.mjs';
@@ -29,8 +30,6 @@ const CATALOG_FORMAT_VERSION = 1;
 const DROP_STATES = new Set(['UNCLEAR', 'MODEL', 'MODEL_FAILED']);
 const CLOSING_REFUSED_TEAM = new Set(['team continue', 'team resolve', 'team release']);
 const BUILTIN_CATALOG = fileURLToPath(new URL('../catalog/templates.json', import.meta.url));
-const isSlotEvBlockedForSend = (ev, locked) => Boolean(locked && ev.typ !== 'RELEASE' && ev.typ !== 'PREDECESSOR_RELEASE' && ev.typ !== 'MAIN_SWITCH' && ev.typ !== 'MSG');
-const isSlotEvBlockedForDeadline = (ev, locked) => Boolean(locked && (ev.typ === 'WORK' || ev.typ === 'ANSWER'));
 
 export async function lookupTemplate(dir, id, d) {
   const raw = await d.fs.readFile(pathMod(d.platform).join(dir, 'catalog.json'), 'utf8').catch((e) => {
@@ -80,10 +79,7 @@ function parseCatalog(raw, builtin) {
 
 export async function scanEntries(dir, d) {
   return (await scanProjects(dir, d)).flatMap((p) => allRoles(p).flatMap((s) => (s.events ?? [])
-    .map((ev) => ({
-      pid: p.projectId, rid: s.roleId, seatState: s.state,
-      open: p.status !== 'CLOSED', locked: isProjectLocked(p), ev,
-    }))));
+    .map((ev) => ({ pid: p.projectId, rid: s.roleId, ev }))));
 }
 
 export async function scanSlotEvents(dir, d) {
@@ -93,7 +89,7 @@ export async function scanSlotEvents(dir, d) {
 async function prepareTeamAdd(ctx, ownId, { resolveTarget, key, text }) {
   const { dir, opts, rest, deps: d } = ctx;
   const proj = await requireMain(dir, ownId, d);
-  if (isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
+  assertNotLocked(proj);
   assertNoOpenMainHandoff(proj);
   if (opts.template !== undefined) {
     const tpl = ctx.template ?? await lookupTemplate(dir, opts.template, d);
@@ -118,8 +114,7 @@ async function prepareTeamAdd(ctx, ownId, { resolveTarget, key, text }) {
 function runAssign(ctx, pid, rid, key, { newSeat = null, fromStates = ['MODEL'] } = {}) {
   return lockMain(ctx, pid, async (sdir, proj) => {
     const { rest, deps: d } = ctx;
-    if (isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
-    if (proj.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+    assertMayWrite(proj);
     assertNoOpenMainHandoff(proj);
     let seat = newSeat ?? findSlot(proj, rid);
     if (!seat || (!newSeat && !fromStates.includes(seat.state))) {
@@ -141,8 +136,7 @@ function runAssign(ctx, pid, rid, key, { newSeat = null, fromStates = ['MODEL'] 
 async function runModelAndAssign(ctx, proj, seat, key, fromStates = ['MODEL'], { stamp = true } = {}) {
   const { rest, deps: d } = ctx, pid = proj.projectId, rid = seat.roleId;
   const assertSeatReady = (p) => {
-    if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
-    if (p.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+    assertMayWrite(p);
     assertNoOpenMainHandoff(p);
     const s = findSlot(p, rid);
     if (!s || !fromStates.includes(s.state)) fail('INVALID_STATE', 'Seat changed state while waiting');
@@ -194,16 +188,14 @@ async function runTeamAdd(ctx, key) {
     return { seat: await runAssign(ctx, pid, seat.roleId, key, { newSeat: seat }), exit: 0 };
   }
   await lockMain(ctx, pid, async (sdir, p) => {
-    if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
-    if (p.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+    assertMayWrite(p);
     assertNoOpenMainHandoff(p);
     if (isEx) await assertNotOccupied(sdir, team.id, d, key);
     await saveSlot(sdir, p, seat, d);
   });
   if (!isEx) {
     seat = await lockMain(ctx, pid, async (sdir, p) => {
-      if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
-      if (p.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+      assertMayWrite(p);
       assertNoOpenMainHandoff(p);
       let s = findSlot(p, seat.roleId);
       if (!s || s.state !== 'DRAFT') fail('INVALID_STATE', 'Seat is no longer in DRAFT');
@@ -251,7 +243,7 @@ async function findConfirmSeat(dir, parsed, ownId, d) {
   const expected = SEAT_CONFIRM_STATES.get(parsed.typ);
   if (!expected || !UUID_RE.test(parsed.projectId) || !UUID_RE.test(parsed.roleId)) return null;
   const p = await readProject(dir, parsed.projectId, d);
-  if (!p || p.status === 'CLOSED' || (p.main?.roleId && openHandoffOf(p, p.main.roleId)) || !eqId(p.main?.sessionId, parsed.from)) return null;
+  if (!isProjectOpen(p) || (p.main?.roleId && openHandoffOf(p, p.main.roleId)) || !eqId(p.main?.sessionId, parsed.from)) return null;
   const s = findSlot(p, parsed.roleId);
   const ev = s && eqId(s.sessionId, ownId) && s.state === expected ? (s.events ?? []).find((e) => matchesSenderRecord(e, parsed, ownId)) : null;
   if (!ev) return null;
@@ -320,7 +312,7 @@ export async function handleSlotReply(ctx, { out, safeText, formatEventLine, red
       if (ev.typ === 'HANDOFF' && h?.state === 'OFFER') {
         if (reply.typ === 'ACK') {
           const seat = findRole(p, h.roleId);
-          const badReason = p.status === 'CLOSED' || isProjectLocked(p) ? 'CLOSING'
+          const badReason = !mayWrite(p) ? 'CLOSING'
             : (!seat || seat.state !== 'ACTIVE' || !eqId(seat.sessionId, h.from)) ? 'SEAT_CHANGED' : null;
           if (badReason) {
             nextP = putRole(setHandoff(p, h, 'DISCARDED', badReason), ns);
@@ -427,15 +419,15 @@ export function selectSlotDue(entries, now, budget, { unlimitedPid } = {}) {
   const untilDead = open.filter((it) => isHandoffUntilDue(it.h, it.ev, nowMs)), untilSet = new Set(untilDead.map((it) => it.ev));
   const { deadlines: rawD, retries: rawR } = selectDue(open.filter((it) => !untilSet.has(it.ev)).map((it) => it.ev), now, { kind: 'slot' });
   const deadSet = new Set([...untilSet, ...rawD.map((x) => x.ev)]);
-  const firsts = open.filter((it) => it.open !== false && !deadSet.has(it.ev)
-    && !isSlotEvBlockedForSend(it.ev, it.locked) && isFirstSend(it.ev, it.seat, it.h, nowMs));
+  const firsts = open.filter((it) => !deadSet.has(it.ev)
+    && mayWrite(it.p, it.ev) && isFirstSend(it.ev, it.seat, it.h, nowMs));
   const deadlines = [
     ...untilDead.map((it) => ({ ...it, dec: { action: 'finalize', endState: 'FAILED(DEADLINE)' } })),
-    ...rawD.filter(({ ev }) => !isSlotEvBlockedForDeadline(ev, byEv.get(ev).locked)).map(({ ev, dec }) => ({ ...byEv.get(ev), dec })),
+    ...rawD.filter(({ ev }) => mayEndDeadline(byEv.get(ev).p, ev)).map(({ ev, dec }) => ({ ...byEv.get(ev), dec })),
   ];
   let rem = Math.max(0, budget);
   const retries = rawR
-    .filter(({ ev }) => { const it = byEv.get(ev); return it.open !== false && !deadSet.has(ev) && !isSlotEvBlockedForSend(ev, it.locked) && retryOk(ev, it.seat, it.h, nowMs); })
+    .filter(({ ev }) => { const it = byEv.get(ev); return !deadSet.has(ev) && mayWrite(it.p, ev) && retryOk(ev, it.seat, it.h, nowMs); })
     .map(({ ev, dec }) => ({ ...byEv.get(ev), dec })).filter((it) => (unlimitedPid && eqId(it.pid, unlimitedPid)) || (rem > 0 && (rem -= 1, true)));
   return { deadlines, firsts, retries };
 }
@@ -446,12 +438,11 @@ async function slotDueFor(ctx, used) {
   const spent = used ?? (outSel.firsts.length + outSel.retries.length);
   const entries = projects.flatMap((p) => allRoles(p).flatMap((s) => (s.events ?? [])
     .map((ev) => ({
-      pid: p.projectId, rid: s.roleId, seat: s,
-      open: p.status !== 'CLOSED', locked: isProjectLocked(p), h: handoffForEv(p, ev), ev,
+      pid: p.projectId, rid: s.roleId, seat: s, p, h: handoffForEv(p, ev), ev,
     }))));
   const opts = { unlimitedPid: ctx.unlimitedPid };
   const sel = selectSlotDue(entries, now, MAX_DUE_RETRIES - spent, opts);
-  return { ...sel, releases: releasesOf(projects.filter((p) => p.status !== 'CLOSED'), now) };
+  return { ...sel, releases: releasesOf(projects.filter(isProjectOpen), now) };
 }
 
 export async function listDueSlots(ctx) {
@@ -496,10 +487,10 @@ export async function processDueSlots(ctx) {
   const hold = (ev) => (ctx.holdReports ? { ...ev, reportPending: true } : ev);
   const load = async (sdir, { pid, rid, ev: cand }, allowClosed = false) => {
     const p = await readProject(sdir, pid, d);
-    if (!p || (!allowClosed && p.status === 'CLOSED')) return null;
+    if (!p || (!allowClosed && !isProjectOpen(p))) return null;
     const s = findRole(p, rid);
     const ev = s?.events?.find((e) => eqId(e.eventId, cand.eventId) && !e.endState);
-    return ev ? { p, s, ev, h: handoffForEv(p, ev), locked: isProjectLocked(p) } : null;
+    return ev ? { p, s, ev, h: handoffForEv(p, ev) } : null;
   };
   const saveEv = (sdir, pid, rid) => async (ev) => {
     const p = await readProject(sdir, pid, d), s = findRole(p, rid);
@@ -525,19 +516,19 @@ export async function processDueSlots(ctx) {
   const step = async (sdir, { first, ...it }) => {
     const cur = await load(sdir, it);
     if (!cur) return;
-    const { s, ev, h, locked } = cur;
+    const { p, s, ev, h } = cur;
     const now = d.now(), nowMs = now.getTime();
     if (isHandoffUntilDue(h, ev, nowMs)) { await finishUntil(sdir, cur); return; }
     if (first) {
-      if (!isSlotEvBlockedForSend(ev, locked) && isFirstSend(ev, s, h, nowMs)) await attempt(sdir, cur);
+      if (mayWrite(p, ev) && isFirstSend(ev, s, h, nowMs)) await attempt(sdir, cur);
       return;
     }
     const dec = decide(ev, now, { kind: 'slot' });
     if (dec.action === 'history' || dec.action === 'finalize') {
-      if (!isSlotEvBlockedForDeadline(ev, locked)) await finish(sdir, cur, dec);
+      if (mayEndDeadline(p, ev)) await finish(sdir, cur, dec);
       return;
     }
-    if (dec.action === 'retry' && !isSlotEvBlockedForSend(ev, locked) && retryOk(ev, s, h, nowMs)) {
+    if (dec.action === 'retry' && mayWrite(p, ev) && retryOk(ev, s, h, nowMs)) {
       await attempt(sdir, cur);
     }
   };
@@ -554,7 +545,7 @@ export async function processDueSlots(ctx) {
           const cur = await load(sdir, it, true);
           if (!cur) continue;
           if (isHandoffUntilDue(cur.h, cur.ev, d.now().getTime())) { await finishUntil(sdir, cur); continue; }
-          if (isSlotEvBlockedForDeadline(cur.ev, cur.locked)) continue;
+          if (!mayEndDeadline(cur.p, cur.ev)) continue;
           const dec = decide(cur.ev, d.now(), { kind: 'slot' });
           if (dec.action === 'history' || dec.action === 'finalize') await finish(sdir, cur, dec);
         }
@@ -566,7 +557,7 @@ export async function processDueSlots(ctx) {
       await withState(ctx.argv, d, async ({ dir: sdir }) => {
         if (ctx.overBudget?.()) return;
         const p = await readProject(sdir, it.pid, d);
-        const s = p && p.status !== 'CLOSED' ? findSlot(p, it.rid) : null;
+        const s = isProjectOpen(p) ? findSlot(p, it.rid) : null;
         if (!s || s.state !== 'ASSIGNING' || !findEndedAssignDue(s, d.now())) return;
         ctx.rest.preflight();
         const now = d.now(), sender = redact(p.name, key);
@@ -640,7 +631,7 @@ function checkReleaseCopies(seat, opts) {
 async function prepareTeamManage(ctx, ownId, { key }) {
   const { dir, cmd, opts, rest, deps: d } = ctx;
   const proj = await requireMain(dir, ownId, d);
-  if (CLOSING_REFUSED_TEAM.has(cmd) && isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
+  if (CLOSING_REFUSED_TEAM.has(cmd)) assertNotLocked(proj);
   if (cmd !== 'team show') assertNoOpenMainHandoff(proj);
   const seat = findSeat(proj, opts.seat);
   checkManageState(cmd, seat);
@@ -681,8 +672,8 @@ async function runTeamManage(ctx, key) {
     return runModelAndAssign(ctx, proj, seat, key, ['MODEL', 'MODEL_FAILED']);
   }
   return lockMain(ctx, proj.projectId, async (sdir, p) => {
-    if (CLOSING_REFUSED_TEAM.has(cmd) && isProjectLocked(p)) fail('CLOSING', 'Project is closing');
-    if (p.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+    if (CLOSING_REFUSED_TEAM.has(cmd)) assertMayWrite(p);
+    else if (!isProjectOpen(p)) fail('NO_PROJECT', 'Project is no longer active');
     assertNoOpenMainHandoff(p);
     const s = findSlot(p, seat.roleId);
     if (!s) fail('INVALID_STATE', 'Seat no longer exists');
@@ -698,13 +689,13 @@ async function runTeamManage(ctx, key) {
     if (cmd === 'team release') {
       const openCopies = checkReleaseCopies(s, opts);
       const now = d.now(), sender = redact(p.name, key);
-      const relFrom = isMainSwitchUnconfirmed(s) ? s.mainSwitch.from : p.main.sessionId;
-      const ev = makeSlotEv('RELEASE', p, s, d.randomUUID(), now, sender, `project=${sender}`, { from: relFrom });
+      const ev = makeReleaseEv(p, s, d.randomUUID(), now, sender);
       const discarded = openCopies.map((c) => c.eventId);
+      const isDiscardedCopy = (e) => discarded.some((id) => eqId(e.eventId, id));
       const { proj: baseP } = discardOpenHandoffs(p, 'SEAT_CHANGED', 'FAILED(RELEASED)', s.roleId);
       const baseSeat = endHeldEvents(findSlot(baseP, s.roleId) ?? s);
       let cur = openCopies.length
-        ? { ...baseSeat, events: (baseSeat.events ?? []).map((e) => (isUnresolvedCopy(e) ? { ...e, state: 'DONE', endState: 'FAILED(RELEASED)', reportPending: undefined } : e)) }
+        ? { ...baseSeat, events: (baseSeat.events ?? []).map((e) => (isDiscardedCopy(e) ? { ...e, state: 'DONE', endState: 'FAILED(RELEASED)', reportPending: undefined } : e)) }
         : baseSeat;
       const finalEv = await runAttempt(sdir, ev, ctx.rest, d, { now, save: async (e) => {
         cur = putEv({ ...cur, state: e.endState ? 'RELEASED' : 'RELEASING' }, e);
@@ -725,11 +716,11 @@ export async function noteModelChange(ctx, ownId, sid, model) {
   let pid = ctx.modelSet?.mainPid ?? null;
   if (!pid) {
     const proj = await findActiveMainProject(ctx.dir, ownId, ctx.deps);
-    if (!proj || isProjectLocked(proj) || !(proj.slots ?? []).some((s) => s.state === 'ACTIVE' && eqId(s.sessionId, sid))) return;
+    if (!mayWrite(proj) || !(proj.slots ?? []).some((s) => s.state === 'ACTIVE' && eqId(s.sessionId, sid))) return;
     pid = proj.projectId;
   }
   await lockMain(ctx, pid, async (sdir, p) => {
-    if (p.status === 'CLOSED' || isProjectLocked(p)) return;
+    if (!mayWrite(p)) return;
     const s = (p.slots ?? []).find((x) => x.state === 'ACTIVE' && eqId(x.sessionId, sid));
     if (s) await saveSlot(sdir, p, { ...s, models: { ...(s.models ?? {}), orchestrator: model } }, ctx.deps);
   }, ownId);
@@ -752,14 +743,14 @@ function isStaleModel(s, nowMs) {
 export async function needsRestart(ctx) {
   const nowMs = ctx.deps.now().getTime();
   return (await openProjects(ctx.dir, ctx.deps))
-    .filter((p) => !isProjectLocked(p))
+    .filter((p) => mayWrite(p))
     .some((p) => (p.slots ?? []).some((s) => wantsNotice(s) || isStaleModel(s, nowMs)));
 }
 
 async function noticeSeat(ctx, sdir, pid, rid) {
   const d = ctx.deps;
   let p = await readProject(sdir, pid, d), s = findSlot(p, rid);
-  if (!p || p.status === 'CLOSED' || isProjectLocked(p) || !s || !wantsNotice(s)) return;
+  if (!mayWrite(p) || !s || !wantsNotice(s)) return;
   if (!UUID_RE.test(p.main?.sessionId ?? '')) {
     const { noticeEventId: _ne, ...rest } = s;
     await saveSlot(sdir, p, { ...rest, noticeAt: d.now().toISOString() }, d);
@@ -804,7 +795,7 @@ async function noticeSeat(ctx, sdir, pid, rid) {
 export async function processNotices(ctx) {
   const d = ctx.deps, seats = [];
   const attempted = (ctx.attemptedNotices ??= new Set());
-  for (const p of (await openProjects(ctx.dir, d)).filter((x) => !isProjectLocked(x))) {
+  for (const p of (await openProjects(ctx.dir, d)).filter((x) => mayWrite(x))) {
     for (const s of p.slots ?? []) {
       if (wantsNotice(s)) seats.push({ pid: p.projectId, rid: s.roleId });
     }
@@ -829,7 +820,7 @@ export async function processNotices(ctx) {
 // the send, so no send starts once it is spent; each notice runs under its own lock.
 export async function processRestarts(ctx) {
   const d = ctx.deps, seats = [];
-  for (const p of (await openProjects(ctx.dir, d)).filter((x) => !isProjectLocked(x))) {
+  for (const p of (await openProjects(ctx.dir, d)).filter((x) => mayWrite(x))) {
     for (const s of p.slots ?? []) seats.push({ pid: p.projectId, rid: s.roleId });
   }
   const each = async (fn) => {
@@ -842,7 +833,7 @@ export async function processRestarts(ctx) {
   };
   await each(async (sdir, pid, rid) => {
     const p = await readProject(sdir, pid, d), s = findSlot(p, rid), now = d.now();
-    if (!p || !s || p.status === 'CLOSED' || isProjectLocked(p) || !isStaleModel(s, now.getTime())) return;
+    if (!mayWrite(p) || !s || !isStaleModel(s, now.getTime())) return;
     await saveSlot(sdir, p, s.modelAt
       ? { ...s, state: 'MODEL_FAILED', reason: 'REQUIRES_FORCE', restart: { phase: 'DONE' } }
       : { ...s, modelAt: now.toISOString() }, d);

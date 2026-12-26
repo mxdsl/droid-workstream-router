@@ -1,0 +1,7 @@
+# Keep workspace & agent search fast and free of dependencies, coverage, logs, and scratch drafts.
+node_modules/
+coverage/
+backup-*/
+*.log
+*.jsonl
+*.bak*

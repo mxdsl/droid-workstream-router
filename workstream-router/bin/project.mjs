@@ -1,6 +1,7 @@
 import { RestError, UNSAFE_CHAR_RE, redact } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, UsageError, configPath, eqId, isPlainObject, isProjectLocked,
+  FORMAT_VERSION, StateError, UsageError, assertMayWrite, assertNotLocked, configPath, eqId,
+  isPlainObject, isProjectClosing, isProjectOpen,
   pathMod, projectPath, readConfigRecord, readProjectRecord, scanProjectRecords,
   scanSessionRecords, updateJson, withState, writeJsonAtomic, writeUninstallMark,
 } from './state.mjs';
@@ -9,8 +10,6 @@ import {
 } from './delivery.mjs';
 import { findActiveMainProject, liveHandoff, readSession } from './receive.mjs';
 import { findProgram } from './models.mjs';
-
-export { isProjectLocked };
 
 export const HOME_PAGE_LIMIT = 50;
 export const SHOW_PAGE_LIMIT = 100;
@@ -26,13 +25,22 @@ export const CLOSED_OK = new Set(['DRAFT', 'DISCARDED', 'RELEASED']);
 const CLOSING_BLOCKERS = new Set(['ASSIGNING', 'ACTIVE', 'RELEASING', 'MODEL', 'MODEL_FAILED']);
 export const OPEN_HANDOFF_STATES = new Set(['STARTING', 'UNCLEAR', 'MODEL', 'OFFER', 'RECORD']);
 const FINAL_ARCHIVE = new Set(['ARCHIVED', 'NOT_ARCHIVED', 'UNCHECKABLE', 'NOT_RELEASED']);
-export const UNINSTALL_ARGS = ['plugin', 'uninstall',
-  'workstream-router@droid-workstream-router', '--scope', 'user'];
+export const uninstallArgs = (pluginId) => ['plugin', 'uninstall', pluginId, '--scope', 'user'];
 export const SLOT8_RE = /^[0-9a-f]{8}$/i;
 export const isDecisiveReply = (r) => r?.typ === 'ACK' || (r?.typ === 'NACK' && r?.reason !== 'DAMAGED');
-const UNRESOLVED_COPY_ENDS = new Set(['FAILED(AUTH)', 'FAILED(NO_ACCESS)', 'FAILED(TARGET_GONE)', 'FAILED(OFFLINE)']);
-export const isUnresolvedCopy = (e) => Boolean(e.copyOf) && (!e.endState || UNRESOLVED_COPY_ENDS.has(e.endState));
-export const openCopiesOf = (s) => (s?.events ?? []).filter(isUnresolvedCopy);
+const UNRESOLVED_COPY_ENDS = new Set([
+  'FAILED(AUTH)', 'FAILED(NO_ACCESS)', 'FAILED(TARGET_GONE)', 'FAILED(OFFLINE)', 'FAILED(NOT_SENT)', 'UNVERIFIABLE',
+]);
+const isUnresolvedCopyEnd = (endState) => typeof endState === 'string'
+  && (UNRESOLVED_COPY_ENDS.has(endState) || endState.startsWith('FAILED(REJECTED:'));
+const hasLogReply = (ev, typ) => Array.isArray(ev?.log) && ev.log.some((r) => r?.typ === typ);
+const isUnresolvedCopy = (ev) => Boolean(ev?.copyOf)
+  && (!ev.endState || (!hasLogReply(ev, 'ACK') && (hasLogReply(ev, 'NACK') || isUnresolvedCopyEnd(ev.endState))));
+export function openCopiesOf(s) {
+  const events = s?.events ?? [];
+  const isReplaced = (ev) => events.some((other) => other !== ev && eqId(other.copyOf, ev.eventId));
+  return events.filter((ev) => isUnresolvedCopy(ev) && !isReplaced(ev));
+}
 export const bodyTextOf = (body) => normalizeText(body).split('\n').slice(4).join('\n');
 export const stripCopyOf = (t) => { const ls = normalizeText(t).split('\n'); return ls.length >= 2 && /^copy_of=\S+$/.test(ls[0]) && ls[1] === '' ? ls.slice(2).join('\n') : t; };
 export const appendQBlock = (t, q, sid, key, checkExisting = false) => {
@@ -85,7 +93,7 @@ export function endHeldEvents(seat) {
   return changed ? { ...seat, events } : seat;
 }
 export function mainSwitchBlockers(p, fromSessionId) {
-  if (!p || p.status === 'CLOSED') return [];
+  if (!isProjectOpen(p)) return [];
   const lines = [];
   for (const s of p.slots ?? []) {
     if (s.state === 'ACTIVE' && isMainSwitchUnconfirmed(s)) {
@@ -102,7 +110,7 @@ export function mainSwitchBlockers(p, fromSessionId) {
   return lines;
 }
 export function maybeCompleteMainHandoffs(p, d) {
-  if (!p || p.status === 'CLOSED') return { proj: p, changed: false };
+  if (!isProjectOpen(p)) return { proj: p, changed: false };
   let cur = p, changed = false;
   const now = d.now(), nowIso = now.toISOString(), key = keyOf(d);
   for (const h of p.handoffs ?? []) {
@@ -334,6 +342,11 @@ export function makeSlotEv(typ, p, s, eventId, now, sender, text, extra = {}) {
   };
 }
 
+export function makeReleaseEv(p, s, eventId, now, sender) {
+  const from = isMainSwitchUnconfirmed(s) ? s.mainSwitch.from : p.main.sessionId;
+  return makeSlotEv('RELEASE', p, s, eventId, now, sender, `project=${sender}`, { from });
+}
+
 
 export async function readSessionInfo(rest, id) {
   const { data } = await rest.getSession(id);
@@ -382,7 +395,7 @@ export async function requireMain(dir, ownId, d) {
 }
 
 export async function assertNotOccupied(dir, sid, d, key) {
-  const hit = (await scanProjects(dir, d)).find((p) => (eqId(p.main?.sessionId, sid) && p.status !== 'CLOSED')
+  const hit = (await scanProjects(dir, d)).find((p) => (eqId(p.main?.sessionId, sid) && isProjectOpen(p))
     || (p.slots ?? []).some((s) => eqId(s.sessionId, sid) && OCCUPYING.has(s.state)));
   if (hit) fail('OCCUPIED', `session=${sid} project="${redact(hit.name ?? hit.projectId, key)}"`);
 }
@@ -424,7 +437,7 @@ export async function sendPlannedMainEvent(ctx, pid, eventId) {
 }
 
 export async function openProjects(dir, d) {
-  return (await scanProjects(dir, d)).filter((p) => p.status !== 'CLOSED');
+  return (await scanProjects(dir, d)).filter(isProjectOpen);
 }
 
 
@@ -542,8 +555,7 @@ function closeSeatInfo(s) {
 function runProjectClose(ctx) {
   const d = ctx.deps;
   return lockMain(ctx, ctx.proj.projectId, async (sdir, p) => {
-    if (isProjectLocked(p)) fail('CLOSING', 'Project is closing');
-    if (p.status === 'CLOSED') fail('NO_PROJECT', 'Project is no longer active');
+    assertMayWrite(p);
     const seats = (p.slots ?? []).filter((s) => !CLOSED_OK.has(stateOf(s))).map(closeSeatInfo);
     const releases = (p.slots ?? []).flatMap((s) => (s.events ?? [])
       .filter((e) => e.typ === 'PREDECESSOR_RELEASE' && !e.endState)
@@ -578,14 +590,14 @@ async function prepareUninstall(ctx) {
 }
 
 function runUninstall(ctx) {
-  const { deps: d, uninstall: { program } } = ctx;
+  const { deps: d, pluginId, uninstall: { program } } = ctx;
   return withState(ctx.argv, d, async ({ dir: sdir }) => {
     const blockers = await scanUninstallBlockers(sdir, d);
     if (blockers.blocked) return { blocked: true, blockers };
     const env = Object.fromEntries(Object.entries(d.env ?? {})
       .filter(([k]) => !/^FACTORY_API_KEY$/i.test(k)));
     try {
-      const res = await d.execFile(program, UNINSTALL_ARGS,
+      const res = await d.execFile(program, uninstallArgs(pluginId),
         { timeout: 120000, windowsHide: true, maxBuffer: 4194304, env });
       let markError = null;
       try {
@@ -685,7 +697,7 @@ async function findLocalArchivedSessions(sessionIds, d) {
 }
 
 function isMainCheckDue(p, hostComputerId, nowMs) {
-  if (!p || p.status === 'CLOSED' || p.closing) return false;
+  if (!isProjectOpen(p) || isProjectClosing(p)) return false;
   if (!hostComputerId || p.stateHost !== hostComputerId) return false;
   if (!UUID_RE.test(p.main?.sessionId ?? '')) return false;
   if (p.mainCheckAt === undefined || p.mainCheckAt === null) return true;
@@ -752,7 +764,7 @@ export async function processMainChecks(ctx, candidates) {
     if (presence !== 'absent') continue;
     await withState(ctx.argv, d, async ({ dir: sdir }) => {
       const p = await readProject(sdir, pid, d);
-      if (!p || p.status === 'CLOSED' || p.closing || !eqId(p.main?.sessionId, checkedMainId)) return;
+      if (!isProjectOpen(p) || isProjectClosing(p) || !eqId(p.main?.sessionId, checkedMainId)) return;
       if (!(await hasLocalArchiveEvidence(checkedMainId, d))) return;
       const closing = { reason: 'MAIN_ARCHIVED', mainSessionId: checkedMainId, at: d.now().toISOString() };
       const slots = (p.slots ?? []).map((s) => (
@@ -765,13 +777,13 @@ export async function processMainChecks(ctx, candidates) {
 
 const isUnsentRelease = (s, e) => s.state === 'RELEASING' && e.typ === 'RELEASE' && !e.endState
   && e.state === 'PLANNED' && !(e.attempts?.length);
-const canCompleteClosing = (p) => Boolean(p && p.status !== 'CLOSED' && p.closing
+const canCompleteClosing = (p) => Boolean(isProjectClosing(p)
   && !(p.slots ?? []).some((s) => CLOSING_BLOCKERS.has(s.state)) && !isPredecessorReleaseOpen(p));
 
 export async function inspectClosingWork(ctx) {
   let needsPrep = false, needsSend = false, needsComplete = false;
   for (const p of await openProjects(ctx.dir, ctx.deps)) {
-    if (!p.closing) continue;
+    if (!isProjectClosing(p)) continue;
     const slots = p.slots ?? [];
     if (slots.some((s) => s.state === 'MODEL' || s.state === 'MODEL_FAILED' || s.state === 'ACTIVE')
       || hasOpenHandoff(p)) {
@@ -790,14 +802,14 @@ export async function processClosingWork(ctx, push) {
 
   // 5a: Convert MODEL/MODEL_FAILED -> DISCARDED and queue RELEASE for every ACTIVE seat.
   for (const cand of await openProjects(ctx.dir, d)) {
-    if (!cand.closing) continue;
+    if (!isProjectClosing(cand)) continue;
     const hasPrep = (cand.slots ?? []).some(
       (s) => s.state === 'MODEL' || s.state === 'MODEL_FAILED' || s.state === 'ACTIVE',
     ) || hasOpenHandoff(cand);
     if (!hasPrep) continue;
     await withState(ctx.argv, d, async ({ dir: sdir }) => {
       const p = await readProject(sdir, cand.projectId, d);
-      if (!p || p.status === 'CLOSED' || !p.closing) return;
+      if (!isProjectClosing(p)) return;
       const { proj: baseP, changed: handoffsChanged } = discardOpenHandoffs(p, 'CLOSING', 'FAILED(CLOSING)');
       let changed = handoffsChanged;
       const now = d.now(), sender = redact(baseP.name, key);
@@ -813,8 +825,7 @@ export async function processClosingWork(ctx, push) {
             if (isHeldUnattempted(e, s)) return { ...e, state: 'DONE', endState: 'FAILED(CLOSING)' };
             return e;
           });
-          const relFrom = isMainSwitchUnconfirmed(s) ? s.mainSwitch.from : baseP.main.sessionId;
-          const relEv = makeSlotEv('RELEASE', baseP, s, d.randomUUID(), now, sender, `project=${sender}`, { from: relFrom });
+          const relEv = makeReleaseEv(baseP, s, d.randomUUID(), now, sender);
           return putEv({ ...s, state: 'RELEASING', events }, relEv);
         }
         return s;
@@ -826,7 +837,7 @@ export async function processClosingWork(ctx, push) {
   // 5b: Send each unsent planned RELEASE under its own lock, checking budget before each.
   const toSend = [];
   for (const p of await openProjects(ctx.dir, d)) {
-    if (!p.closing) continue;
+    if (!isProjectClosing(p)) continue;
     for (const s of p.slots ?? []) {
       for (const e of s.events ?? []) {
         if (isUnsentRelease(s, e)) toSend.push({ pid: p.projectId, rid: s.roleId, eventId: e.eventId });
@@ -838,7 +849,7 @@ export async function processClosingWork(ctx, push) {
     ctx.rest.preflight();
     await withState(ctx.argv, d, async ({ dir: sdir }) => {
       const p = await readProject(sdir, pid, d);
-      if (!p || p.status === 'CLOSED' || !p.closing) return;
+      if (!isProjectClosing(p)) return;
       const s = findSlot(p, rid);
       const ev = s?.events?.find((e) => eqId(e.eventId, eventId));
       if (!s || !ev || !isUnsentRelease(s, ev)) return;
@@ -877,7 +888,7 @@ export const archiveSelfCommand = planned('archive', prepareArchiveSelf, runArch
 
 export async function projectCloseCommand(ctx, { ownId, dry = false }) {
   const proj = await requireMain(ctx.dir, ownId, ctx.deps);
-  if (isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
+  assertNotLocked(proj);
   ctx.unlimitedPid = proj.projectId;
   return { dry, proj, commit: dry ? null : () => runProjectClose({ ...ctx, proj }) };
 }

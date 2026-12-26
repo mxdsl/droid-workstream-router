@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { RestError, UNSAFE_CHAR_RE } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, isProjectClosedOrLocked, outboxEventPath, pathMod,
+  FORMAT_VERSION, StateError, mayWrite, outboxEventPath, pathMod,
   readOutboxRecord, readProjectRecord, scanOutboxRecords, withState, writeJsonAtomic,
 } from './state.mjs';
 
@@ -293,7 +293,7 @@ export async function isOutboxBlocked(dir, ev, deps) {
   }
   const p = await readProjectRecord(dir, ev.projectId, deps);
   if (p === null) return ev.typ !== 'QUESTION';
-  return isProjectClosedOrLocked(p);
+  return !mayWrite(p);
 }
 
 export async function filterUnblockedOutbox(dir, events, deps) {
