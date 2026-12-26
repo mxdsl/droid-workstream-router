@@ -5,6 +5,10 @@ section to `## v<version>`.
 
 ## Unreleased
 
+## v2.11.1
+
+- Fixed: the recovery commands that `wsr handoff new` prints quote seat names, and on Windows also paths and names with
+  typographic quotes, so that they can be run as shown.
 - Fixed: a message file is deleted after use only if it still holds what the command read. A file that was overwritten
   in the meantime stays.
 - Changed: `wsr receive` refuses a `HANDOFF` offer whose `until` is more than two hours ahead.
