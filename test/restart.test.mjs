@@ -515,11 +515,11 @@ test('restart without a valid main session: the aged seat transitions to REQUIRE
   await withRoot(async (root) => {
     const a = newHome(root, 'a');
     await crashInModel(root, a);
-    editProject(a, (p) => ({ ...p, main: { ...p.main, sessionId: 'kaputt' } }));
+    editProject(a, (p) => ({ ...p, main: { ...p.main, sessionId: 'invalid' } }));
     const r = await tick(root, a, { now: AGED, routes: continueRoutes() });
     assertSilent(r);
     assert.equal(patches(r).length, 0, `tick must not PATCH: ${show(r)}`);
-    assert.ok(!r.calls.some((c) => c.path.includes('kaputt')), 'message to an invalid main');
+    assert.ok(!r.calls.some((c) => c.path.includes('invalid')), 'message to an invalid main');
     const s = onlyProject(a).slots[0];
     assert.equal(s.state, 'MODEL_FAILED');
     assert.equal(s.reason, 'REQUIRES_FORCE');

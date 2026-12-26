@@ -273,7 +273,7 @@ async function writeCatalog(stateDir) {
 
 const DRY_FORMAT_READ_OPS = new Set(['lstat', 'stat', 'readFile', 'realpath', 'access']);
 
-function assertNurMitSofort(code, env, { allowTextFile = null } = {}) {
+function assertRequiresForce(code, env, { allowTextFile = null } = {}) {
   assert.equal(code, EXIT.REJECTED, `expected exit 7 REQUIRES_FORCE, got ${code} (err=${JSON.stringify(env.err)})`);
   assert.deepEqual(env.out, [], `stdout must be empty on REQUIRES_FORCE, got ${JSON.stringify(env.out)}`);
   assert.equal(env.err.length, 1, `stderr must have exactly one line, got ${JSON.stringify(env.err)}`);
@@ -303,7 +303,7 @@ function assertNurMitSofort(code, env, { allowTextFile = null } = {}) {
 // S1: Own session (M1)
 // ===========================================================================
 
-test('sofort S1a: own session PATCHes at once without CHECK or history read (text and --json)', async () => {
+test('force S1a: own session PATCHes at once without CHECK or history read (text and --json)', async () => {
   await withTempHome(async (tmp) => {
     const ownId = hexUid('12ab34cd', 1);
     const routes = makeModelCheckRoutes(ownId, { answerModelId: 'model-orch' });
@@ -331,7 +331,7 @@ test('sofort S1a: own session PATCHes at once without CHECK or history read (tex
   });
 });
 
-test('sofort S1b: own session matches trimmed case-insensitive UUID, with and without --force', async () => {
+test('force S1b: own session matches trimmed case-insensitive UUID, with and without --force', async () => {
   await withTempHome(async (tmp) => {
     const ownId = hexUid('a1b2c3d4', 'ef01');
     const paddedUpper = `  \t${ownId.toUpperCase()}\n `;
@@ -350,7 +350,7 @@ test('sofort S1b: own session matches trimmed case-insensitive UUID, with and wi
   });
 });
 
-test('sofort S1c: own session rejects old formats 3 and 2 with exit 8 OUTDATED_FORMAT and zero HTTP', async () => {
+test('force S1c: own session rejects old formats 3 and 2 with exit 8 OUTDATED_FORMAT and zero HTTP', async () => {
   for (const oldVer of [3, 2]) {
     await withTempHome(async (tmp) => {
       const ownId = hexUid('c0ffee11', oldVer);
@@ -371,7 +371,7 @@ test('sofort S1c: own session rejects old formats 3 and 2 with exit 8 OUTDATED_F
   }
 });
 
-test('sofort S1d: own session PATCH 503 fails without CHECK or success line (guard)', async () => {
+test('force S1d: own session PATCH 503 fails without CHECK or success line (guard)', async () => {
   await withTempHome(async (tmp) => {
     const ownId = hexUid('5030abcd', 1);
     const e = makeEnv(tmp, {
@@ -389,7 +389,7 @@ test('sofort S1d: own session PATCH 503 fails without CHECK or success line (gua
   });
 });
 
-test('sofort S1e: own session as child seat in a closing project ends with CLOSING without PATCH (guard)', async () => {
+test('force S1e: own session as child seat in a closing project ends with CLOSING without PATCH (guard)', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = hexUid('deadbeef', 2);
     const e = makeEnv(tmp, {
@@ -412,7 +412,7 @@ test('sofort S1e: own session as child seat in a closing project ends with CLOSI
   });
 });
 
-test('sofort S1f: main of a closing project reaches PATCH for its own session without CHECK', async () => {
+test('force S1f: main of a closing project reaches PATCH for its own session without CHECK', async () => {
   await withTempHome(async (tmp) => {
     const mainId = hexUid('feedface', 1), childId = uid(2);
     const e = makeEnv(tmp, {
@@ -440,7 +440,7 @@ test('sofort S1f: main of a closing project reaches PATCH for its own session wi
 // S2: Foreign without --force (M2, M4)
 // ===========================================================================
 
-test('sofort S2a-e,g: foreign target without --force rejects with exit 7 REQUIRES_FORCE, 0 HTTP, 0 state accesses', async () => {
+test('force S2a-e,g: foreign target without --force rejects with exit 7 REQUIRES_FORCE, 0 HTTP, 0 state accesses', async () => {
   const targetId = hexUid('ab12cd34', 1);
   const cases = [
     ['S2a other UUID', { FACTORY_SESSION_ID: uid(99) }, ['model', 'set', targetId, 'model-orch']],
@@ -462,13 +462,13 @@ test('sofort S2a-e,g: foreign target without --force rejects with exit 7 REQUIRE
       e.stateAccesses.length = 0;
 
       const code = await runCli(argv, e.deps);
-      assertNurMitSofort(code, e);
+      assertRequiresForce(code, e);
       assert.deepEqual(await hashStateDir(stateDir), before, `${label}: state must be unchanged`);
     });
   }
 });
 
-test('sofort S2f: target is ACTIVE child of calling main (F52) without --force rejects with 0 state accesses', async () => {
+test('force S2f: target is ACTIVE child of calling main (F52) without --force rejects with 0 state accesses', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2);
     const argv = ['model', 'set', childId, 'model-new'];
@@ -486,12 +486,12 @@ test('sofort S2f: target is ACTIVE child of calling main (F52) without --force r
     e.stateAccesses.length = 0;
 
     const code = await runCli(argv, e.deps);
-    assertNurMitSofort(code, e);
+    assertRequiresForce(code, e);
     assert.deepEqual(await hashStateDir(stateDir), before);
   });
 });
 
-test('sofort S2h: foreign without --force touches zero state even with due outbox, due slot event, pending format 3/2, or older codeVersion', async () => {
+test('force S2h: foreign without --force touches zero state even with due outbox, due slot event, pending format 3/2, or older codeVersion', async () => {
   const mainId = uid(1), targetId = uid(2);
   const argv = ['model', 'set', targetId, 'model-orch'];
 
@@ -531,13 +531,13 @@ test('sofort S2h: foreign without --force touches zero state even with due outbo
       e.stateAccesses.length = 0;
 
       const code = await runCli(argv, e.deps);
-      assertNurMitSofort(code, e);
+      assertRequiresForce(code, e);
       assert.deepEqual(await hashStateDir(stateDir), before, `${label}: state must be unchanged`);
     });
   }
 });
 
-test('sofort S2i: --text-file inside state directory is allowed alongside format.json check before REQUIRES_FORCE', async () => {
+test('force S2i: --text-file inside state directory is allowed alongside format.json check before REQUIRES_FORCE', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), targetId = uid(2);
     const stateDir = path.join(tmp, STATE_DIR_NAME);
@@ -555,7 +555,7 @@ test('sofort S2i: --text-file inside state directory is allowed alongside format
     assertStateInTemp(tmp, argv, e.deps);
 
     const code = await runCli(argv, e.deps);
-    assertNurMitSofort(code, e, { allowTextFile: textFile });
+    assertRequiresForce(code, e, { allowTextFile: textFile });
     assert.deepEqual(await hashStateDir(stateDir), before);
   });
 });
@@ -564,7 +564,7 @@ test('sofort S2i: --text-file inside state directory is allowed alongside format
 // S3: Foreign with --force (M3)
 // ===========================================================================
 
-test('sofort S3: foreign with --force runs PATCH, CHECK, history read and updates ACTIVE child model (F52)', async () => {
+test('force S3: foreign with --force runs PATCH, CHECK, history read and updates ACTIVE child model (F52)', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), freeTarget = uid(2), childId = uid(3);
 
@@ -611,7 +611,7 @@ test('sofort S3: foreign with --force runs PATCH, CHECK, history read and update
 // S4: Rejection order (M4)
 // ===========================================================================
 
-test('sofort S4a: without --force, closing project, missing API key and held lock give REQUIRES_FORCE with 0 state accesses', async () => {
+test('force S4a: without --force, closing project, missing API key and held lock give REQUIRES_FORCE with 0 state accesses', async () => {
   const mainId = uid(1), childId = uid(2);
   const argv = ['model', 'set', childId, 'model-orch'];
 
@@ -627,7 +627,7 @@ test('sofort S4a: without --force, closing project, missing API key and held loc
     }));
     e.stateAccesses.length = 0;
     const code = await runCli(argv, e.deps);
-    assertNurMitSofort(code, e);
+    assertRequiresForce(code, e);
   });
 
   // 2) Missing API key
@@ -635,7 +635,7 @@ test('sofort S4a: without --force, closing project, missing API key and held loc
     const e = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId, FACTORY_API_KEY: '' } });
     assertStateInTemp(tmp, argv, e.deps);
     const code = await runCli(argv, e.deps);
-    assertNurMitSofort(code, e);
+    assertRequiresForce(code, e);
   });
 
   // 3) Held OS lock
@@ -652,7 +652,7 @@ test('sofort S4a: without --force, closing project, missing API key and held loc
       try {
         e.stateAccesses.length = 0;
         const code = await runCli(argv, e.deps);
-        assertNurMitSofort(code, e);
+        assertRequiresForce(code, e);
       } finally {
         await lock.release();
       }
@@ -660,7 +660,7 @@ test('sofort S4a: without --force, closing project, missing API key and held loc
   }
 });
 
-test('sofort S4b: model resolution errors run before REQUIRES_FORCE (controls)', async () => {
+test('force S4b: model resolution errors run before REQUIRES_FORCE (controls)', async () => {
   const mainId = uid(1), targetId = uid(2);
   const onlyFormatReads = (env) => env.stateAccesses.every(
     (a) => DRY_FORMAT_READ_OPS.has(a.op) && (normPath(a.path) === normPath(env.stateDir) || normPath(a.path) === normPath(path.join(env.stateDir, 'format.json'))),
@@ -709,7 +709,7 @@ test('sofort S4b: model resolution errors run before REQUIRES_FORCE (controls)',
   });
 });
 
-test('sofort S4c: with --force, closing project, missing API key and held lock give CLOSING, NO_KEY and LOCK_BUSY', async () => {
+test('force S4c: with --force, closing project, missing API key and held lock give CLOSING, NO_KEY and LOCK_BUSY', async () => {
   const mainId = uid(1), childId = uid(2);
   const argv = ['model', 'set', childId, 'model-orch', '--force'];
 
@@ -770,7 +770,7 @@ test('sofort S4c: with --force, closing project, missing API key and held lock g
 // S5: team add --existing (T1)
 // ===========================================================================
 
-test('sofort S5a: team add --existing with model and without --force rejects before ownership/host GET and with 0 state accesses', async () => {
+test('force S5a: team add --existing with model and without --force rejects before ownership/host GET and with 0 state accesses', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2);
     const wf = path.join(tmp, 'work.txt');
@@ -791,12 +791,12 @@ test('sofort S5a: team add --existing with model and without --force rejects bef
     e.stateAccesses.length = 0;
 
     const code = await runCli(argv, e.deps);
-    assertNurMitSofort(code, e);
+    assertRequiresForce(code, e);
     assert.deepEqual(await hashStateDir(stateDir), before);
   });
 });
 
-test('sofort S5b: team add --existing with model and --force reaches ASSIGNING', async () => {
+test('force S5b: team add --existing with model and --force reaches ASSIGNING', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2);
     const wf = path.join(tmp, 'work.txt');
@@ -824,7 +824,7 @@ test('sofort S5b: team add --existing with model and --force reaches ASSIGNING',
   });
 });
 
-test('sofort S5c: team add --existing with --model unchanged works without --force (control)', async () => {
+test('force S5c: team add --existing with --model unchanged works without --force (control)', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2);
     const wf = path.join(tmp, 'work.txt');
@@ -856,7 +856,7 @@ test('sofort S5c: team add --existing with --model unchanged works without --for
 // S6: team add --template (T2)
 // ===========================================================================
 
-test('sofort S6a: team add --template without --force runs start, PATCH, CHECK, ASSIGN (control)', async () => {
+test('force S6a: team add --template without --force runs start, PATCH, CHECK, ASSIGN (control)', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2);
     const argv = ['team', 'add', '--template', 'dev', '--model', 'model-orch', '--agent-model', 'model-agent'];
@@ -884,7 +884,7 @@ test('sofort S6a: team add --template without --force runs start, PATCH, CHECK, 
   });
 });
 
-test('sofort S6b: team add --template with --force behaves identically to without --force', async () => {
+test('force S6b: team add --template with --force behaves identically to without --force', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2);
     const argv = ['team', 'add', '--template', 'dev', '--model', 'model-orch', '--agent-model', 'model-agent', '--force'];
@@ -916,7 +916,7 @@ test('sofort S6b: team add --template with --force behaves identically to withou
 // S7: team continue (T3, D1)
 // ===========================================================================
 
-test('sofort S7a-b: team continue needs --force regardless of seat origin (existing, template after 503, no source, after resolve)', async () => {
+test('force S7a-b: team continue needs --force regardless of seat origin (existing, template after 503, no source, after resolve)', async () => {
   const mainId = uid(1);
   const origins = [
     ['from --existing', async (tmp, stateDir, stateDirId, proj) => {
@@ -997,7 +997,7 @@ test('sofort S7a-b: team continue needs --force regardless of seat origin (exist
       });
       assertStateInTemp(tmp, argvNo, eNo.deps);
       const codeNo = await runCli(argvNo, eNo.deps);
-      assertNurMitSofort(codeNo, eNo);
+      assertRequiresForce(codeNo, eNo);
       assert.deepEqual(await hashStateDir(stateDir), before, `${label}: state unchanged without --force`);
 
       // With --force -> PATCH, CHECK, ASSIGN -> ASSIGNING
@@ -1016,7 +1016,7 @@ test('sofort S7a-b: team continue needs --force regardless of seat origin (exist
   }
 });
 
-test('sofort S7c: team continue on wrong-state seat gives REQUIRES_FORCE without --force and INVALID_STATE with --force', async () => {
+test('force S7c: team continue on wrong-state seat gives REQUIRES_FORCE without --force and INVALID_STATE with --force', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2);
     const stateDir = path.join(tmp, STATE_DIR_NAME);
@@ -1031,7 +1031,7 @@ test('sofort S7c: team continue on wrong-state seat gives REQUIRES_FORCE without
     const eNo = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId } });
     assertStateInTemp(tmp, ['team', 'continue', 'ActiveSeat'], eNo.deps);
     const codeNo = await runCli(['team', 'continue', 'ActiveSeat'], eNo.deps);
-    assertNurMitSofort(codeNo, eNo);
+    assertRequiresForce(codeNo, eNo);
     assert.deepEqual(await hashStateDir(stateDir), before);
 
     // With --force -> INVALID_STATE, 0 PATCH
@@ -1044,7 +1044,7 @@ test('sofort S7c: team continue on wrong-state seat gives REQUIRES_FORCE without
   });
 });
 
-test('sofort S7d: team continue --dry follows D1 (REQUIRES_FORCE without --force, preview with --force, formatUpdate when pending)', async () => {
+test('force S7d: team continue --dry follows D1 (REQUIRES_FORCE without --force, preview with --force, formatUpdate when pending)', async () => {
   const mainId = uid(1), childId = uid(2);
 
   // Current format: without --force -> exit 7; with --force -> preview exit 0
@@ -1060,7 +1060,7 @@ test('sofort S7d: team continue --dry follows D1 (REQUIRES_FORCE without --force
     const eNo = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId } });
     assertStateInTemp(tmp, ['team', 'continue', 'ContSeat', '--dry'], eNo.deps);
     const codeNo = await runCli(['team', 'continue', 'ContSeat', '--dry'], eNo.deps);
-    assertNurMitSofort(codeNo, eNo, { dryFormatRead: true });
+    assertRequiresForce(codeNo, eNo, { dryFormatRead: true });
     assert.deepEqual(await hashStateDir(stateDir), before);
 
     const eYes = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId } });
@@ -1098,7 +1098,7 @@ test('sofort S7d: team continue --dry follows D1 (REQUIRES_FORCE without --force
 // S8: Tick (T4, H1, H2)
 // ===========================================================================
 
-test('sofort S8a: tick never PATCHes phaseless MODEL seats (template, existing, resolved, no source); stamps modelAt, waits RESTART_AGE_MS, transitions to REQUIRES_FORCE/DONE and sends 1 notice', async () => {
+test('force S8a: tick never PATCHes phaseless MODEL seats (template, existing, resolved, no source); stamps modelAt, waits RESTART_AGE_MS, transitions to REQUIRES_FORCE/DONE and sends 1 notice', async () => {
   const mainId = uid(1);
   const cases = [
     ['template origin', { source: { kind: 'template', id: 'dev' } }],
@@ -1198,7 +1198,7 @@ test('sofort S8a: tick never PATCHes phaseless MODEL seats (template, existing, 
   }
 });
 
-test('sofort S8a2: a seat an older version left in the restart step PATCH, PATCHED or CHECK is not continued: tick ends it with REQUIRES_FORCE and sends 1 notice', async () => {
+test('force S8a2: a seat an older version left in the restart step PATCH, PATCHED or CHECK is not continued: tick ends it with REQUIRES_FORCE and sends 1 notice', async () => {
   const mainId = uid(1), childId = uid(23);
   const rid = hexUid('cc33dd44', 2);
   const slot8 = rid.slice(0, 8).toLowerCase();
@@ -1287,7 +1287,7 @@ test('sofort S8a2: a seat an older version left in the restart step PATCH, PATCH
   }
 });
 
-test('sofort S8b1: notice delivery survives budget expiry between transition and notice and held OS lock', async () => {
+test('force S8b1: notice delivery survives budget expiry between transition and notice and held OS lock', async () => {
   const mainId = uid(1), childId = uid(2);
   const rid = hexUid('ee55ff66', 1);
   const slot8 = rid.slice(0, 8).toLowerCase();
@@ -1372,7 +1372,7 @@ test('sofort S8b1: notice delivery survives budget expiry between transition and
   }
 });
 
-test('sofort S8b2: EIO on first outbox write leaves noticeAt unset; later tick delivers 1 logical outbox entry (H1a)', async () => {
+test('force S8b2: EIO on first outbox write leaves noticeAt unset; later tick delivers 1 logical outbox entry (H1a)', async () => {
   const mainId = uid(1), childId = uid(2);
   const rid = hexUid('ee55ff66', 2);
   const slot8 = rid.slice(0, 8).toLowerCase();
@@ -1431,7 +1431,7 @@ test('sofort S8b2: EIO on first outbox write leaves noticeAt unset; later tick d
   });
 });
 
-test('sofort S8b3: EIO after durable outbox write and before noticeAt causes later tick to set noticeAt without creating a second entry (H1a)', async () => {
+test('force S8b3: EIO after durable outbox write and before noticeAt causes later tick to set noticeAt without creating a second entry (H1a)', async () => {
   const mainId = uid(1), childId = uid(2);
   const rid = hexUid('ee55ff66', 3);
   const mainRoutes = { [`POST ${msgsPath(mainId)}`]: { status: 200, json: { ok: true } } };
@@ -1499,7 +1499,7 @@ test('sofort S8b3: EIO after durable outbox write and before noticeAt causes lat
   });
 });
 
-test('sofort S8c: dropped seat (DISCARDED), RELEASED seat with phase DONE, and closed project before notice receive no notice', async () => {
+test('force S8c: dropped seat (DISCARDED), RELEASED seat with phase DONE, and closed project before notice receive no notice', async () => {
   const mainId = uid(1), childId = uid(2);
   const mainRoutes = { [`POST ${msgsPath(mainId)}`]: { status: 200, json: { ok: true } } };
 
@@ -1558,7 +1558,7 @@ test('sofort S8c: dropped seat (DISCARDED), RELEASED seat with phase DONE, and c
   });
 });
 
-test('sofort S8d: project close for MODEL and MODEL_FAILED names team continue --force (ask the user first) and team drop (H2)', async () => {
+test('force S8d: project close for MODEL and MODEL_FAILED names team continue --force (ask the user first) and team drop (H2)', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1);
     const stateDir = path.join(tmp, STATE_DIR_NAME);
@@ -1566,7 +1566,7 @@ test('sofort S8d: project close for MODEL and MODEL_FAILED names team continue -
     await writeProject(stateDir, makeProjectObj({
       mainId, stateDirId,
       slots: [
-        makeSeat({ roleId: hexUid('33333333', 1), name: 'SModell', sessionId: uid(2), state: 'MODEL' }),
+        makeSeat({ roleId: hexUid('33333333', 1), name: 'SModel', sessionId: uid(2), state: 'MODEL' }),
         makeSeat({ roleId: hexUid('44444444', 2), name: 'SMFail', sessionId: uid(3), state: 'MODEL_FAILED', reason: 'REQUIRES_FORCE' }),
       ],
     }));
@@ -1575,7 +1575,7 @@ test('sofort S8d: project close for MODEL and MODEL_FAILED names team continue -
     assertStateInTemp(tmp, ['project', 'close'], eTxt.deps);
     assert.equal(await runCli(['project', 'close'], eTxt.deps), EXIT.REJECTED);
     assert.equal(
-      eTxt.out.includes('close: seat 33333333 MODEL name="SModell": run: wsr team continue SModell --force (ask the user first) or wsr team drop SModell'),
+      eTxt.out.includes('close: seat 33333333 MODEL name="SModel": run: wsr team continue SModel --force (ask the user first) or wsr team drop SModel'),
       true,
       JSON.stringify(eTxt.out),
     );
@@ -1588,7 +1588,7 @@ test('sofort S8d: project close for MODEL and MODEL_FAILED names team continue -
     const eJson = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId } });
     assert.equal(await runCli(['project', 'close', '--json'], eJson.deps), EXIT.REJECTED);
     const parsed = JSON.parse(eJson.out[0]);
-    assert.equal(parsed.seats[0].way, 'run: wsr team continue SModell --force (ask the user first) or wsr team drop SModell');
+    assert.equal(parsed.seats[0].way, 'run: wsr team continue SModel --force (ask the user first) or wsr team drop SModel');
     assert.equal(parsed.seats[1].way, 'run: wsr team continue SMFail --force (ask the user first) or wsr team drop SMFail');
   });
 });
@@ -1597,7 +1597,7 @@ test('sofort S8d: project close for MODEL and MODEL_FAILED names team continue -
 // S9: Wait brief (W1)
 // ===========================================================================
 
-test('sofort S9: wait brief from start POST has exact W1 agent line and its embedded command parses and reaches PATCH', async () => {
+test('force S9: wait brief from start POST has exact W1 agent line and its embedded command parses and reaches PATCH', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), childId = uid(2), agentId = uid(3);
     const stateDir = path.join(tmp, STATE_DIR_NAME);
@@ -1645,7 +1645,7 @@ test('sofort S9: wait brief from start POST has exact W1 agent line and its embe
 // S10: Option --force (O1)
 // ===========================================================================
 
-test('sofort S10a: --force works before and after positional arguments (not after --) for model set, team add, team continue', async () => {
+test('force S10a: --force works before and after positional arguments (not after --) for model set, team add, team continue', async () => {
   const mainId = uid(1), childId = uid(2);
 
   // model set positions
@@ -1724,7 +1724,7 @@ test('sofort S10a: --force works before and after positional arguments (not afte
   }
 });
 
-test('sofort S10b: --force=value and --force on forbidden commands exit 2 unknown option (controls)', async () => {
+test('force S10b: --force=value and --force on forbidden commands exit 2 unknown option (controls)', async () => {
   const targetId = uid(2);
   const forbidden = [
     ['model', 'set', targetId, 'model-orch', '--force=1'],
@@ -1751,14 +1751,14 @@ test('sofort S10b: --force=value and --force on forbidden commands exit 2 unknow
 // S11: --dry (D1, D2)
 // ===========================================================================
 
-test('sofort S11a: --dry on foreign model set and team add --existing rejects without --force and previews with --force without PATCH', async () => {
+test('force S11a: --dry on foreign model set and team add --existing rejects without --force and previews with --force without PATCH', async () => {
   await withTempHome(async (tmp) => {
     const mainId = uid(1), targetId = uid(2);
 
     const eNo = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId } });
     assertStateInTemp(tmp, ['model', 'set', targetId, 'model-orch', '--dry'], eNo.deps);
     const codeNo = await runCli(['model', 'set', targetId, 'model-orch', '--dry'], eNo.deps);
-    assertNurMitSofort(codeNo, eNo, { dryFormatRead: true });
+    assertRequiresForce(codeNo, eNo, { dryFormatRead: true });
     assert.equal(fs.existsSync(eNo.stateDir), false, 'model set --dry without --force must not create state directory');
 
     const eYes = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId } });
@@ -1782,7 +1782,7 @@ test('sofort S11a: --dry on foreign model set and team add --existing rejects wi
     const beforeEx = await hashStateDir(stateDir);
     const eExNo = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId }, routes: existingRoutes });
     const codeExNo = await runCli(['team', 'add', '--existing', targetId, '--model', 'model-orch', '--text-file', wf, '--dry'], eExNo.deps);
-    assertNurMitSofort(codeExNo, eExNo, { dryFormatRead: true });
+    assertRequiresForce(codeExNo, eExNo, { dryFormatRead: true });
     assert.deepEqual(await hashStateDir(stateDir), beforeEx);
 
     const eExYes = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId }, routes: existingRoutes });
@@ -1793,7 +1793,7 @@ test('sofort S11a: --dry on foreign model set and team add --existing rejects wi
   });
 });
 
-test('sofort S11b: old format (3 and 2) exits 8 OUTDATED_FORMAT on --dry --json before text-file and model list (no droid in PATH)', async () => {
+test('force S11b: old format (3 and 2) exits 8 OUTDATED_FORMAT on --dry --json before text-file and model list (no droid in PATH)', async () => {
   const mainId = uid(1), targetId = uid(2);
 
   for (const oldVer of [3, 2]) {
@@ -1824,7 +1824,7 @@ test('sofort S11b: old format (3 and 2) exits 8 OUTDATED_FORMAT on --dry --json 
   }
 });
 
-test('sofort S11c: at current format missing text-file exits 2 before REQUIRES_FORCE; on format 3 exits 8 OUTDATED_FORMAT (controls)', async () => {
+test('force S11c: at current format missing text-file exits 2 before REQUIRES_FORCE; on format 3 exits 8 OUTDATED_FORMAT (controls)', async () => {
   const mainId = uid(1), targetId = uid(2);
 
   // Current format + missing file -> exit 2 before question

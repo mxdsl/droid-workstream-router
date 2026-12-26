@@ -155,7 +155,7 @@ function makeValidRecord() {
   };
 }
 
-function parseKennwort(outLines) {
+function parsePasscode(outLines) {
   const m = outLines.join('\n').match(/\bpasscode=(handoff-[0-9a-f]{8}-[0-9a-f]{8})\b/i);
   assert.ok(m, `expected passcode= in stdout, got: ${JSON.stringify(outLines)}`);
   return m[1];
@@ -256,7 +256,7 @@ test('A1 matrix: all 9 combinations of {0, 1, 2} free x {0, 1, 2} occupied hits 
         const askPost = eAsk.posts().find((c) => c.path === msgsPath(childId) && headerTyp(c.body.text) === 'WORK');
         const rChildAsk = await deliverText(ws.childHome, ws.workDir, childId, askPost.body.text, { routes: baseRoutes, clock, uuidStart: 305 });
         await deliverText(ws.mainHome, ws.workDir, mainId, rChildAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 310 });
-        const kw = parseKennwort(eAsk.out);
+        const kw = parsePasscode(eAsk.out);
 
         const recFile = path.join(ws.workDir, `matrix-${nFree}-${nOcc}.json`);
         await fsp.writeFile(recFile, JSON.stringify(makeValidRecord()), 'utf8');
@@ -271,7 +271,7 @@ test('A1 matrix: all 9 combinations of {0, 1, 2} free x {0, 1, 2} occupied hits 
         const id8 = h1Before.handoffId.slice(0, 8);
         const rawBefore = await fsp.readFile(projFile);
 
-        // Advance past 10-min wait only for 0x0 so it starts nr 2 (also test 0x0 SEARCH_TOO_EARLY first)
+        // Advance past 10-min wait only for 0x0 so it starts seq 2 (also test 0x0 SEARCH_TOO_EARLY first)
         if (nFree === 0 && nOcc === 0) {
           const earlyRoutes = {
             ...baseRoutes,
@@ -355,9 +355,9 @@ test('A1 matrix: all 9 combinations of {0, 1, 2} free x {0, 1, 2} occupied hits 
             ...occLines,
           ], `${label}: exact err`);
         } else {
-          // 0 free x 0 occ after 10-min wait -> starts nr 2
+          // 0 free x 0 occ after 10-min wait -> starts seq 2
           assert.equal(code, EXIT.PENDING, `${label}: expected exit 3, got ${code}: ${JSON.stringify(eRun.err)}`);
-          assert.equal(pAfter.handoffs.length, 2, `${label}: started nr 2`);
+          assert.equal(pAfter.handoffs.length, 2, `${label}: started seq 2`);
           assert.equal(pAfter.handoffs[0].state, 'DISCARDED');
           assert.equal(pAfter.handoffs[0].reason, 'REPLACED');
           assert.equal(pAfter.handoffs[0].startOpen, false);
@@ -401,7 +401,7 @@ test('A2 & A3 regression: recovery hints use platform-aware literal single quote
 
         const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
         assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING);
-        const kw = parseKennwort(eAsk.out);
+        const kw = parsePasscode(eAsk.out);
 
         const recFile = path.join(ws.workDir, sc.rel);
         await fsp.mkdir(path.dirname(recFile), { recursive: true });
@@ -433,7 +433,7 @@ test('A2 & A3 regression: recovery hints use platform-aware literal single quote
 
       const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
       assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING);
-      const kw = parseKennwort(eAsk.out);
+      const kw = parsePasscode(eAsk.out);
 
       const plainRel = 'plain-rec.json';
       const backingFile = path.join(ws.workDir, plainRel);
@@ -501,7 +501,7 @@ test('win32 recovery commands double all five PowerShell single-quote characters
 
     const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
     assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING);
-    const kw = parseKennwort(eAsk.out);
+    const kw = parsePasscode(eAsk.out);
     const rAsk = await deliverText(ws.childHome, ws.workDir, ctx.childId, eAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 305 });
     await deliverText(ws.mainHome, ws.workDir, mainId, rAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 310 });
 
@@ -569,7 +569,7 @@ test('win32 recovery commands double all five PowerShell single-quote characters
 
     const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
     assert.equal(await runCli(['handoff', 'ask', seatTitle], eAsk.deps), EXIT.PENDING);
-    const kw = parseKennwort(eAsk.out);
+    const kw = parsePasscode(eAsk.out);
     const rAsk = await deliverText(ws.childHome, ws.workDir, ctx.childId, eAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 305 });
     await deliverText(ws.mainHome, ws.workDir, mainId, rAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 310 });
 
@@ -608,7 +608,7 @@ test('POSIX recovery commands quote seat args and leave U+2018..U+201B undoubled
 
     const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
     assert.equal(await runCli(['handoff', 'ask', seatTitle], eAsk.deps), EXIT.PENDING);
-    const kw = parseKennwort(eAsk.out);
+    const kw = parsePasscode(eAsk.out);
     const rAsk = await deliverText(ws.childHome, ws.workDir, ctx.childId, eAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 305 });
     await deliverText(ws.mainHome, ws.workDir, mainId, rAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 310 });
 
@@ -663,7 +663,7 @@ test('powershell.exe receives the quoted --file path back unchanged as one argum
 
     const eAsk = makeEnv(ws.mainHome, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 300 });
     assert.equal(await runCli(['handoff', 'ask', seat.name], eAsk.deps), EXIT.PENDING);
-    const kw = parseKennwort(eAsk.out);
+    const kw = parsePasscode(eAsk.out);
     const rAsk = await deliverText(ws.childHome, ws.workDir, ctx.childId, eAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 305 });
     await deliverText(ws.mainHome, ws.workDir, mainId, rAsk.posts()[0].body.text, { routes: baseRoutes, clock, uuidStart: 310 });
 

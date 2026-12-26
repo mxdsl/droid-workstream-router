@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { buildMessage, buildReply, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { mainwechselText, switchByHand } from './helpers/main-handoff.mjs';
+import { mainSwitchText, switchByHand } from './helpers/main-handoff.mjs';
 import { readJson, writeJson } from '../test-helpers/json-files.mjs';
 import { assertStateInTemp } from '../test-helpers/state-paths.mjs';
 import {
@@ -230,8 +230,8 @@ function assertStage1W7Hint(lines, { id8, slot8, seatName, endState }) {
 // S10: Waiting and confirmation (W3, W7; M5, M6, M7, M8, M15)
 // ===========================================================================
 
-test('main handoff S10a: stand OPEN -> wsr answer, wsr handoff ask, and planned WORK held (PLANNED, 0 attempts/deadline, 0 POST, exit 3 + W3 line, still held after 2 h); pre-W1 M1 events not held (W3, M5)', { timeout: CASE_MS }, async () => {
-  // Part 1: S's answer, handoff ask, and planned WORK held while stand=OPEN, still held after 2 h of ticks
+test('main handoff S10a: status OPEN -> wsr answer, wsr handoff ask, and planned WORK held (PLANNED, 0 attempts/deadline, 0 POST, exit 3 + W3 line, still held after 2 h); pre-W1 M1 events not held (W3, M5)', { timeout: CASE_MS }, async () => {
+  // Part 1: S's answer, handoff ask, and planned WORK held while status=OPEN, still held after 2 h of ticks
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const handoffId = uid(1001);
@@ -251,7 +251,7 @@ test('main handoff S10a: stand OPEN -> wsr answer, wsr handoff ask, and planned 
     assertStateInTemp(ws.mainHome, ['answer', question.questionId.slice(0, 8), '--source', 'user', 'Use release mode'], eAns.deps);
     const ansCode = await runCli(['answer', question.questionId.slice(0, 8), '--source', 'user', 'Use release mode'], eAns.deps);
     assert.equal(ansCode, EXIT.PENDING, `wsr answer must exit 3 when held: out=${JSON.stringify(eAns.out)} err=${JSON.stringify(eAns.err)}`);
-    assert.equal(eAns.posts().filter((p) => p.path === msgsPath(childId)).length, 0, 'wsr answer must send 0 POST to K while stand=OPEN (M5)');
+    assert.equal(eAns.posts().filter((p) => p.path === msgsPath(childId)).length, 0, 'wsr answer must send 0 POST to K while status=OPEN (M5)');
 
     const pAfterAns = await readJson(projFile);
     const ansEv = pAfterAns.slots[0].events.find((e) => e.typ === 'ANSWER');
@@ -272,7 +272,7 @@ test('main handoff S10a: stand OPEN -> wsr answer, wsr handoff ask, and planned 
     assertStateInTemp(ws.mainHome, ['handoff', 'ask', seat.name], eAsk.deps);
     const askCode = await runCli(['handoff', 'ask', seat.name], eAsk.deps);
     assert.equal(askCode, EXIT.PENDING, `wsr handoff ask must exit 3 when held: out=${JSON.stringify(eAsk.out)} err=${JSON.stringify(eAsk.err)}`);
-    assert.equal(eAsk.posts().filter((p) => p.path === msgsPath(childId)).length, 0, 'wsr handoff ask must send 0 POST to K while stand=OPEN');
+    assert.equal(eAsk.posts().filter((p) => p.path === msgsPath(childId)).length, 0, 'wsr handoff ask must send 0 POST to K while status=OPEN');
 
     const pAfterAsk = await readJson(projFile);
     const askEv = pAfterAsk.slots[0].events.find((e) => e.typ === 'WORK' && e.request === true);
@@ -321,7 +321,7 @@ test('main handoff S10a: stand OPEN -> wsr answer, wsr handoff ask, and planned 
     }
   });
 
-  // Part 2: events M1 created before W1 are NOT held even while stand=OPEN
+  // Part 2: events M1 created before W1 are NOT held even while status=OPEN
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const handoffId = uid(1011);
@@ -351,7 +351,7 @@ test('main handoff S10a: stand OPEN -> wsr answer, wsr handoff ask, and planned 
     const prePosts = eTick.posts().filter(
       (p) => p.path === msgsPath(childId) && headerOf(p.body.text)?.eventId === preW1EvId,
     );
-    assert.equal(prePosts.length, 1, 'pre-W1 event created by M1 must NOT be held while stand=OPEN');
+    assert.equal(prePosts.length, 1, 'pre-W1 event created by M1 must NOT be held while status=OPEN');
     assert.equal(headerOf(prePosts[0].body.text).from, mainId);
   });
 });
@@ -403,8 +403,8 @@ test('main handoff S10b: team release <K> and closing flow -> RELEASE with from=
     await runCli(['team', 'release', seat.name], eRel.deps);
 
     const relPosts = eRel.posts().filter((p) => p.path === msgsPath(childId) && headerOf(p.body.text)?.typ === 'RELEASE');
-    assert.equal(relPosts.length, 1, 'team release must POST RELEASE immediately even while stand=OPEN');
-    assert.equal(headerOf(relPosts[0].body.text).from, mainId, 'RELEASE to unconfirmed seat must use from=M1 (mainSwitch.von, M6)');
+    assert.equal(relPosts.length, 1, 'team release must POST RELEASE immediately even while status=OPEN');
+    assert.equal(headerOf(relPosts[0].body.text).from, mainId, 'RELEASE to unconfirmed seat must use from=M1 (mainSwitch.from, M6)');
     assert.equal(
       eRel.posts().some((p) => [heldAnsId, heldWorkId].includes(headerOf(p.body.text)?.eventId)),
       false,
@@ -412,12 +412,12 @@ test('main handoff S10b: team release <K> and closing flow -> RELEASE with from=
     );
 
     const projRel = `projects/${proj.projectId}.json`;
-    const leaveAktivWrite = eRel.orderedWrites.find(
+    const leaveActiveWrite = eRel.orderedWrites.find(
       (w) => w.rel === projRel && w.snap?.slots?.[0]?.state !== 'ACTIVE',
     );
-    assert.ok(leaveAktivWrite, 'expected project write taking seat out of ACTIVE');
+    assert.ok(leaveActiveWrite, 'expected project write taking seat out of ACTIVE');
     for (const id of [heldAnsId, heldWorkId]) {
-      const ev = leaveAktivWrite.snap.slots[0].events.find((e) => e.eventId === id);
+      const ev = leaveActiveWrite.snap.slots[0].events.find((e) => e.eventId === id);
       assert.equal(ev?.state, 'DONE', `held event ${id} must end in the same write that leaves ACTIVE (M15)`);
       assert.equal(ev?.endState, 'FAILED(RELEASED)', `held event ${id} must have endState FAILED(RELEASED) (M15)`);
     }
@@ -504,7 +504,7 @@ test('main handoff S10b: team release <K> and closing flow -> RELEASE with from=
 
     const relPosts = eTick.posts().filter((p) => p.path === msgsPath(childId) && headerOf(p.body.text)?.typ === 'RELEASE');
     assert.equal(relPosts.length, 1, 'closing flow must send RELEASE immediately to unconfirmed seat');
-    assert.equal(headerOf(relPosts[0].body.text).from, mainId, 'closing RELEASE must use from=M1 (mainSwitch.von, M6)');
+    assert.equal(headerOf(relPosts[0].body.text).from, mainId, 'closing RELEASE must use from=M1 (mainSwitch.from, M6)');
     assert.equal(
       eTick.posts().some((p) => headerOf(p.body.text)?.eventId === heldWorkId),
       false,
@@ -512,11 +512,11 @@ test('main handoff S10b: team release <K> and closing flow -> RELEASE with from=
     );
 
     const projRel = `projects/${proj.projectId}.json`;
-    const leaveAktivWrite = eTick.orderedWrites.find(
+    const leaveActiveWrite = eTick.orderedWrites.find(
       (w) => w.rel === projRel && w.snap?.slots?.[0]?.state !== 'ACTIVE',
     );
-    assert.ok(leaveAktivWrite, 'expected closing project write taking seat out of ACTIVE');
-    const heldInWrite = leaveAktivWrite.snap.slots[0].events.find((e) => e.eventId === heldWorkId);
+    assert.ok(leaveActiveWrite, 'expected closing project write taking seat out of ACTIVE');
+    const heldInWrite = leaveActiveWrite.snap.slots[0].events.find((e) => e.eventId === heldWorkId);
     assert.equal(heldInWrite?.state, 'DONE', 'held WORK must end in same write during closing (M15)');
     assert.equal(heldInWrite?.endState, 'FAILED(CLOSING)');
 
@@ -531,7 +531,7 @@ test('main handoff S10b: team release <K> and closing flow -> RELEASE with from=
   });
 });
 
-test('main handoff S10c: ACK from K on MAIN_SWITCH -> stand CONFIRMED in one write; next tick makes exactly one first attempt per held event (W3, W7, M7)', { timeout: CASE_MS }, async () => {
+test('main handoff S10c: ACK from K on MAIN_SWITCH -> status CONFIRMED in one write; next tick makes exactly one first attempt per held event (W3, W7, M7)', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const handoffId = uid(1031);
@@ -539,15 +539,15 @@ test('main handoff S10c: ACK from K on MAIN_SWITCH -> stand CONFIRMED in one wri
     const ctx = await setupProjectWithChild(ws, { clock, withOpenQuestion: true });
     const { succId, childId, projectName, routes, mainStateDir, projFile, proj, seat, question } = ctx;
 
-    const { mainwechselEventIds } = await switchByHand({
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
       handoffId, at: new Date(clock.t).toISOString(), status: 'OPEN',
     });
     await markSwitchSentAndTakeoverAcked(projFile, new Date(clock.t).toISOString());
-    const mwEvId = mainwechselEventIds[0];
+    const mwEvId = mainSwitchEventIds[0];
     const mwEv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mwEvId);
 
-    // Queue all 3 held events from S while stand=OPEN: wsr answer, wsr handoff ask, and plain WORK
+    // Queue all 3 held events from S while status=OPEN: wsr answer, wsr handoff ask, and plain WORK
     clock.t += MIN;
     const eAns = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 300 });
     assert.equal(await runCli(['answer', question.questionId.slice(0, 8), '--source', 'user', 'Answer after ACK'], eAns.deps), EXIT.PENDING);
@@ -573,7 +573,7 @@ test('main handoff S10c: ACK from K on MAIN_SWITCH -> stand CONFIRMED in one wri
     const mwAck = rMw.posts().find((p) => p.path === msgsPath(succId) && headerOf(p.body.text)?.typ === 'ACK');
     assert.ok(mwAck, 'K must POST MAIN_SWITCH ACK to S (M7)');
 
-    // Deliver ACK to S -> MAIN_SWITCH endState=CONFIRMED and stand=CONFIRMED in ONE write
+    // Deliver ACK to S -> MAIN_SWITCH endState=CONFIRMED and status=CONFIRMED in ONE write
     const rAckS = await deliverText(ws.mainHome, ws.workDir, succId, mwAck.body.text, { routes, clock, uuidStart: 360 });
     assert.equal(rAckS.code, EXIT.OK, `S must process MAIN_SWITCH ACK: ${JSON.stringify(rAckS.err)}`);
 
@@ -606,7 +606,7 @@ test('main handoff S10c: ACK from K on MAIN_SWITCH -> stand CONFIRMED in one wri
   });
 });
 
-test('main handoff S10d: MAIN_SWITCH ends with NACK UNKNOWN_TYPE, deadline (UNVERIFIABLE), or PROVEN_IN_HISTORY -> stand=endState, W7 hint once in S and never in M1, held events stay held; late ACK after PROVEN_IN_HISTORY sets CONFIRMED and releases held events (W7, W2, W3, M8)', { timeout: CASE_MS }, async () => {
+test('main handoff S10d: MAIN_SWITCH ends with NACK UNKNOWN_TYPE, deadline (UNVERIFIABLE), or PROVEN_IN_HISTORY -> status=endState, W7 hint once in S and never in M1, held events stay held; late ACK after PROVEN_IN_HISTORY sets CONFIRMED and releases held events (W7, W2, W3, M8)', { timeout: CASE_MS }, async () => {
   // Helper for each non-ACK ending scenario
   async function runNonAckScenario(mode) {
     return withTempWorkspace(async (ws) => {
@@ -618,12 +618,12 @@ test('main handoff S10d: MAIN_SWITCH ends with NACK UNKNOWN_TYPE, deadline (UNVE
       const id8 = handoffId.slice(0, 8).toLowerCase();
       const slot8 = seat.roleId.slice(0, 8).toLowerCase();
 
-      const { mainwechselEventIds } = await switchByHand({
+      const { mainSwitchEventIds } = await switchByHand({
         stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
         handoffId, at: new Date(clock.t).toISOString(), status: 'OPEN',
       });
       await markSwitchSentAndTakeoverAcked(projFile, new Date(clock.t).toISOString());
-      const mwEvId = mainwechselEventIds[0];
+      const mwEvId = mainSwitchEventIds[0];
 
       const pWithHeld = await readJson(projFile);
       const mwEv = pWithHeld.slots[0].events.find((e) => e.eventId === mwEvId);
@@ -659,7 +659,7 @@ test('main handoff S10d: MAIN_SWITCH ends with NACK UNKNOWN_TYPE, deadline (UNVE
 
       const pAfterEnd = await readJson(projFile);
       assert.equal(pAfterEnd.slots[0].events.find((e) => e.eventId === mwEvId).endState, expectedEnd, mode);
-      assert.equal(pAfterEnd.slots[0].mainSwitch.status, expectedEnd, `${mode}: stand must equal ${expectedEnd} (M8)`);
+      assert.equal(pAfterEnd.slots[0].mainSwitch.status, expectedEnd, `${mode}: status must equal ${expectedEnd} (M8)`);
       const heldEv = pAfterEnd.slots[0].events.find((e) => e.eventId === heldWorkId);
       assert.equal(heldEv.state, 'PLANNED', `${mode}: held WORK must remain PLANNED`);
       assert.equal(heldEv.attempts.length, 0);
@@ -690,7 +690,7 @@ test('main handoff S10d: MAIN_SWITCH ends with NACK UNKNOWN_TYPE, deadline (UNVE
       );
       assert.equal(eS2.posts().filter((p) => headerOf(p.body.text)?.eventId === heldWorkId).length, 0);
 
-      // For PROVEN_IN_HISTORY: late ACK from K to S upgrades endState and stand to CONFIRMED, releasing held WORK
+      // For PROVEN_IN_HISTORY: late ACK from K to S upgrades endState and status to CONFIRMED, releasing held WORK
       if (mode === 'history') {
         clock.t += MIN;
         const lateAck = buildReply({ typ: 'ACK', ref: mwEvId, from: childId, target: succId });
@@ -724,12 +724,12 @@ test('main handoff S10e: wsr handoff main-switch <seat> and exact W7 hint line [
     const id8 = handoffId.slice(0, 8).toLowerCase();
     const slot8 = seat.roleId.slice(0, 8).toLowerCase();
 
-    const { mainwechselEventIds } = await switchByHand({
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
       handoffId, at: new Date(clock.t).toISOString(), status: 'OPEN',
     });
     await markSwitchSentAndTakeoverAcked(projFile, new Date(clock.t).toISOString());
-    const oldMwEvId = mainwechselEventIds[0];
+    const oldMwEvId = mainSwitchEventIds[0];
 
     // End MAIN_SWITCH with NACK UNKNOWN_TYPE -> verify full exact W7 line (stage-2)
     const expectedEnd = 'FAILED(REJECTED:UNKNOWN_TYPE)';
@@ -763,7 +763,7 @@ test('main handoff S10e: wsr handoff main-switch <seat> and exact W7 hint line [
     assert.equal(eM1.calls.length, 0, 'M1 handoff mainSwitch must make 0 HTTP');
     assert.deepEqual(await fsp.readFile(projFile), rawBeforeM1);
 
-    // From S when stand is failed end state -> creates new MAIN_SWITCH (from=M1, same handoffId, new eventId, stand=OPEN, reported=false, 1st attempt)
+    // From S when status is failed end state -> creates new MAIN_SWITCH (from=M1, same handoffId, new eventId, status=OPEN, reported=false, 1st attempt)
     clock.t += MIN;
     const eMw = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 340 });
     assertStateInTemp(ws.mainHome, ['handoff', 'main-switch', seat.name], eMw.deps);
@@ -773,11 +773,11 @@ test('main handoff S10e: wsr handoff main-switch <seat> and exact W7 hint line [
     const mwPosts = eMw.posts().filter((p) => p.path === msgsPath(childId) && headerOf(p.body.text)?.typ === 'MAIN_SWITCH');
     assert.equal(mwPosts.length, 1, 'wsr handoff main-switch must send 1st attempt immediately');
     const newHdr = headerOf(mwPosts[0].body.text);
-    assert.equal(newHdr.from, mainId, 'new MAIN_SWITCH must use from=M1 (mainSwitch.von)');
+    assert.equal(newHdr.from, mainId, 'new MAIN_SWITCH must use from=M1 (mainSwitch.from)');
     assert.notEqual(newHdr.eventId, oldMwEvId, 'new MAIN_SWITCH must have a new eventId');
     assert.equal(
       extractMessageText(mwPosts[0].body.text),
-      mainwechselText({ projectName, handoffId, successorId: succId, mainHost: COMP_MAIN }),
+      mainSwitchText({ projectName, handoffId, successorId: succId, mainHost: COMP_MAIN }),
     );
 
     const pAfterRerun = await readJson(projFile);
@@ -792,7 +792,7 @@ test('main handoff S10e: wsr handoff main-switch <seat> and exact W7 hint line [
     assert.equal(newEv.attempts.length, 1);
 
     // Refused cases -> NO_MAIN_SWITCH, exit 7, 0 HTTP, project file byte-identical:
-    const assertKeinMainwechsel = async (label) => {
+    const assertNoMainSwitch = async (label) => {
       const rawBefore = await fsp.readFile(projFile);
       const eRef = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 380 });
       assertStateInTemp(ws.mainHome, ['handoff', 'main-switch', seat.name], eRef.deps);
@@ -807,29 +807,29 @@ test('main handoff S10e: wsr handoff main-switch <seat> and exact W7 hint line [
       assert.deepEqual(await fsp.readFile(projFile), rawBefore, `${label}: project file must remain byte-identical`);
     };
 
-    // (a) stand === 'OPEN'
-    await assertKeinMainwechsel('stand=OPEN');
+    // (a) status === 'OPEN'
+    await assertNoMainSwitch('status=OPEN');
 
-    // (b) stand === 'CONFIRMED'
+    // (b) status === 'CONFIRMED'
     const pConf = await readJson(projFile);
     pConf.slots[0].mainSwitch.status = 'CONFIRMED';
     await writeJson(projFile, pConf);
-    await assertKeinMainwechsel('stand=CONFIRMED');
+    await assertNoMainSwitch('status=CONFIRMED');
 
     // (c) seat without mainSwitch
     const pNoMw = await readJson(projFile);
     delete pNoMw.slots[0].mainSwitch;
     await writeJson(projFile, pNoMw);
-    await assertKeinMainwechsel('without mainSwitch');
+    await assertNoMainSwitch('without mainSwitch');
 
-    // (d) seat not ACTIVE (RELEASED) even with failed stand
-    const pNotAktiv = await readJson(projFile);
-    pNotAktiv.slots[0].state = 'RELEASED';
-    pNotAktiv.slots[0].mainSwitch = {
+    // (d) seat not ACTIVE (RELEASED) even with failed status
+    const pNotActive = await readJson(projFile);
+    pNotActive.slots[0].state = 'RELEASED';
+    pNotActive.slots[0].mainSwitch = {
       handoffId, eventId: oldMwEvId, von: mainId, an: childId, neu: succId,
       status: expectedEnd, reported: true,
     };
-    await writeJson(projFile, pNotAktiv);
-    await assertKeinMainwechsel('seat not ACTIVE');
+    await writeJson(projFile, pNotActive);
+    await assertNoMainSwitch('seat not ACTIVE');
   });
 });

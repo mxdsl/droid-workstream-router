@@ -11,7 +11,7 @@ import { STATE_DIR_NAME, acquireLock, resolveStateDir } from '../workstream-rout
 import { buildMessage, buildReply, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
 import { mainSwitchBlockers } from '../workstream-router/bin/project.mjs';
 import {
-  mainTakeoverText, mainwechselText, openMainByHand, switchByHand, writeMainRecord,
+  mainTakeoverText, mainSwitchText, openMainByHand, switchByHand, writeMainRecord,
 } from './helpers/main-handoff.mjs';
 import { OS_LOCK } from './helpers/platform.mjs';
 import { readJson, writeJson } from '../test-helpers/json-files.mjs';
@@ -228,7 +228,7 @@ async function setupSwitchProject(ws, { projectName = 'SwitchProj', clock = { t:
 }
 
 // Mirrors makeHandoffOkEv (project.mjs:306-311)
-function buildMainHandoffOk({ eventId, proj, from, target, handoffId, nr = 1 }) {
+function buildMainHandoffOk({ eventId, proj, from, target, handoffId, seq = 1 }) {
   return buildMessage({
     typ: 'HANDOFF_OK',
     eventId,
@@ -237,7 +237,7 @@ function buildMainHandoffOk({ eventId, proj, from, target, handoffId, nr = 1 }) 
     target,
     roleId: proj.main.roleId,
     name: proj.name,
-    text: `handoff=${handoffId} seq=${nr}`,
+    text: `handoff=${handoffId} seq=${seq}`,
   }).body;
 }
 
@@ -333,7 +333,7 @@ process.exit(await runCli(argv, deps));
 // S6: Switch (W1, Kern 1)
 // ===========================================================================
 
-test('main handoff S6a: HANDOFF_OK switches in 1 project write (p.main=S, vorgaenger=[M1], model, SWITCHED, 2 MAIN_SWITCH for ACTIVE seats with A9 text, takeover MSG), POST order MAIN_SWITCH -> ACK after lock release -> takeover MSG, exact stdout + A10 line, then questions fails in M1 and succeeds in S (M1, M2)', { timeout: CASE_MS }, async () => {
+test('main handoff S6a: HANDOFF_OK switches in 1 project write (p.main=S, predecessors=[M1], model, SWITCHED, 2 MAIN_SWITCH for ACTIVE seats with A9 text, takeover MSG), POST order MAIN_SWITCH -> ACK after lock release -> takeover MSG, exact stdout + A10 line, then questions fails in M1 and succeeds in S (M1, M2)', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const handoffId = uid(601);
@@ -408,7 +408,7 @@ test('main handoff S6a: HANDOFF_OK switches in 1 project write (p.main=S, vorgae
     assert.equal(hSw.state, 'SWITCHED');
     assert.equal(typeof hSw.switchedAt === 'string' && hSw.switchedAt.length > 0, true);
 
-    const expectedA9 = mainwechselText({ projectName: proj.name, handoffId, successorId: succId, mainHost: COMP_MAIN });
+    const expectedA9 = mainSwitchText({ projectName: proj.name, handoffId, successorId: succId, mainHost: COMP_MAIN });
     for (const activeSeat of [seatA, seatB]) {
       const s = sw.slots.find((x) => x.roleId === activeSeat.roleId);
       const mwEvs = (s.events ?? []).filter((e) => e.typ === 'MAIN_SWITCH');
@@ -949,7 +949,7 @@ test('main handoff S6f: HANDOFF_OK before data receipt ends open HANDOFF_DATA as
       const snapSeatRole = JSON.stringify(seatRoleEv);
 
       // HANDOFF_OK arrives before any HANDOFF_DATA receipt
-      const okBody = buildMainHandoffOk({ eventId: okEvId, proj, from: succId, target: mainId, handoffId, nr: 1 });
+      const okBody = buildMainHandoffOk({ eventId: okEvId, proj, from: succId, target: mainId, handoffId, seq: 1 });
       const rSw = await deliverText(ws.mainHome, ws.workDir, mainId, okBody, { routes, clock, uuidStart: 710 });
       assert.equal(rSw.code, EXIT.OK, JSON.stringify(rSw.err));
 
@@ -1009,7 +1009,7 @@ test('main handoff S6f: HANDOFF_OK before data receipt ends open HANDOFF_DATA as
       assert.equal(extractReply(rRep1.posts().find((p) => p.path === msgsPath(succId)).body.text).hdr.typ, 'ACK');
       assert.deepEqual(await fsp.readFile(projFile), rawBeforeRep, 'repeated HANDOFF_OK (same eventId) must leave project byte-identical');
 
-      const okBody2 = buildMainHandoffOk({ eventId: uid(707), proj, from: succId, target: mainId, handoffId, nr: 1 });
+      const okBody2 = buildMainHandoffOk({ eventId: uid(707), proj, from: succId, target: mainId, handoffId, seq: 1 });
       const rRep2 = await deliverText(ws.mainHome, ws.workDir, mainId, okBody2, { routes, clock, uuidStart: 750 });
       assert.equal(rRep2.code, EXIT.OK, JSON.stringify(rRep2.err));
       assert.equal(extractReply(rRep2.posts().find((p) => p.path === msgsPath(succId)).body.text).hdr.typ, 'ACK');
@@ -1031,7 +1031,7 @@ test('main handoff S6f: HANDOFF_OK before data receipt ends open HANDOFF_DATA as
         dataEndState: null,
       });
 
-      const okBody = buildMainHandoffOk({ eventId: okEvId, proj, from: succId, target: mainId, handoffId, nr: 1 });
+      const okBody = buildMainHandoffOk({ eventId: okEvId, proj, from: succId, target: mainId, handoffId, seq: 1 });
       const rSw = await deliverText(ws.mainHome, ws.workDir, mainId, okBody, { routes: baseRoutes, clock, uuidStart: 760 });
       assert.equal(rSw.code, EXIT.OK, JSON.stringify(rSw.err));
 
@@ -1210,7 +1210,7 @@ test('main handoff S6g: rejected HANDOFF_OK (CLOSING, SEAT_CHANGED, MAIN_CHANGED
           await c.mutate(ctx);
         }
 
-        const okBody = buildMainHandoffOk({ eventId: okEvId, proj, from: succId, target: mainId, handoffId, nr: 1 });
+        const okBody = buildMainHandoffOk({ eventId: okEvId, proj, from: succId, target: mainId, handoffId, seq: 1 });
         const r = await deliverText(ws.mainHome, ws.workDir, mainId, okBody, { routes, clock, uuidStart: 800 + i, fsOverrides });
         if (c.viaLockBreakpoint) assert.equal(fired, true, `${c.label}: lock breakpoint did not fire`);
         assert.equal(r.code, EXIT.FAIL, `${c.label}: expected exit 1, got ${r.code}`);
@@ -1268,7 +1268,7 @@ test('main handoff S6g: rejected HANDOFF_OK (CLOSING, SEAT_CHANGED, MAIN_CHANGED
         assert.equal(rRep.code, EXIT.FAIL);
         assert.deepEqual(await fsp.readFile(projFile), rawBeforeRep, `${c.label}: repeated HANDOFF_OK must leave project byte-identical`);
         if (c.reason === 'MAIN_CHANGED') {
-          const repToNewMain = buildMainHandoffOk({ eventId: uid(850 + i), proj, from: succId, target: newMainId, handoffId, nr: 1 });
+          const repToNewMain = buildMainHandoffOk({ eventId: uid(850 + i), proj, from: succId, target: newMainId, handoffId, seq: 1 });
           const rRepNew = await deliverText(ws.mainHome, ws.workDir, newMainId, repToNewMain, { routes, clock, uuidStart: 860 + i });
           assert.equal(rRepNew.code, EXIT.FAIL);
           assert.equal(extractReply(rRepNew.posts().find((p) => p.path === msgsPath(succId)).body.text).body, 'reason=HANDOFF_DISCARDED');

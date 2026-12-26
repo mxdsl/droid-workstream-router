@@ -216,8 +216,8 @@ async function attachChildViaAssign({
 function makeSlotEv(proj, {
   typ = 'ASSIGN', eventId, roleId, sessionId, name, at, deadlineAt, attempts, state = 'OPEN', endState = null,
 }) {
-  const bis = new Date(Date.parse(at) + 50 * MIN).toISOString();
-  const text = typ === 'ASSIGN' ? `project=${proj.name} mainHost=${proj.stateHost} until=${bis}` : `project=${proj.name}`;
+  const until = new Date(Date.parse(at) + 50 * MIN).toISOString();
+  const text = typ === 'ASSIGN' ? `project=${proj.name} mainHost=${proj.stateHost} until=${until}` : `project=${proj.name}`;
   const msg = buildMessage({
     typ, eventId, projectId: proj.projectId, from: proj.main.sessionId,
     target: sessionId, roleId, name: proj.name, text,
@@ -665,38 +665,38 @@ test('project close blocks on open seats, lists every state in text and json, cl
       const dlAssignEnded = new Date(clock.t + 60 * MIN).toISOString();
       const dlReleaseOpen = new Date(clock.t + 60 * MIN).toISOString();
       p2.slots = [
-        { roleId: roleUid('11111111', 1), name: 'SStartet', state: 'STARTING', sessionId: null, events: [] },
-        { roleId: roleUid('22222222', 2), name: 'SUnklar', state: 'UNCLEAR', sessionId: null, events: [] },
-        { roleId: roleUid('33333333', 3), name: 'SModell', state: 'MODEL', sessionId: uid(30), events: [] },
+        { roleId: roleUid('11111111', 1), name: 'SStarting', state: 'STARTING', sessionId: null, events: [] },
+        { roleId: roleUid('22222222', 2), name: 'SUnclear', state: 'UNCLEAR', sessionId: null, events: [] },
+        { roleId: roleUid('33333333', 3), name: 'SModel', state: 'MODEL', sessionId: uid(30), events: [] },
         { roleId: roleUid('44444444', 4), name: 'SMFail', state: 'MODEL_FAILED', sessionId: uid(31), events: [] },
-        { roleId: roleUid('55555555', 5), name: 'SAktiv', state: 'ACTIVE', sessionId: uid(32), events: [] },
+        { roleId: roleUid('55555555', 5), name: 'SActive', state: 'ACTIVE', sessionId: uid(32), events: [] },
         {
-          roleId: roleUid('66666666', 6), name: 'SZuoOpen', state: 'ASSIGNING', sessionId: uid(33),
+          roleId: roleUid('66666666', 6), name: 'SAssignOpen', state: 'ASSIGNING', sessionId: uid(33),
           events: [makeSlotEv(p2, {
             typ: 'ASSIGN', eventId: uid(601), roleId: roleUid('66666666', 6),
-            sessionId: uid(33), name: 'SZuoOpen', at: t0, deadlineAt: dlAssignOpen,
+            sessionId: uid(33), name: 'SAssignOpen', at: t0, deadlineAt: dlAssignOpen,
           })],
         },
         {
-          roleId: roleUid('77777777', 7), name: 'SZuoEnd', state: 'ASSIGNING', sessionId: uid(34),
+          roleId: roleUid('77777777', 7), name: 'SAssignEnd', state: 'ASSIGNING', sessionId: uid(34),
           events: [makeSlotEv(p2, {
             typ: 'ASSIGN', eventId: uid(602), roleId: roleUid('77777777', 7),
-            sessionId: uid(34), name: 'SZuoEnd', at: t0, deadlineAt: null,
+            sessionId: uid(34), name: 'SAssignEnd', at: t0, deadlineAt: null,
             state: 'DONE', endState: 'FAILED(NO_ACCESS)',
           })],
         },
         {
-          roleId: roleUid('88888888', 8), name: 'SLoesOpen', state: 'RELEASING', sessionId: uid(35),
+          roleId: roleUid('88888888', 8), name: 'SReleaseOpen', state: 'RELEASING', sessionId: uid(35),
           events: [makeSlotEv(p2, {
             typ: 'RELEASE', eventId: uid(603), roleId: roleUid('88888888', 8),
-            sessionId: uid(35), name: 'SLoesOpen', at: t0, deadlineAt: dlReleaseOpen,
+            sessionId: uid(35), name: 'SReleaseOpen', at: t0, deadlineAt: dlReleaseOpen,
           })],
         },
-        { roleId: roleUid('99999999', 9), name: 'SLoesNone', state: 'RELEASING', sessionId: uid(36), events: [] },
+        { roleId: roleUid('99999999', 9), name: 'SReleaseNone', state: 'RELEASING', sessionId: uid(36), events: [] },
         // Non-blocking states:
-        { roleId: roleUid('aaaaaaaa', 10), name: 'SEntwurf', state: 'DRAFT', sessionId: null, events: [] },
-        { roleId: roleUid('bbbbbbbb', 11), name: 'SVerw', state: 'DISCARDED', sessionId: null, events: [] },
-        { roleId: roleUid('cccccccc', 12), name: 'SGeloest', state: 'RELEASED', sessionId: uid(37), events: [] },
+        { roleId: roleUid('aaaaaaaa', 10), name: 'SDraft', state: 'DRAFT', sessionId: null, events: [] },
+        { roleId: roleUid('bbbbbbbb', 11), name: 'SDiscarded', state: 'DISCARDED', sessionId: null, events: [] },
+        { roleId: roleUid('cccccccc', 12), name: 'SReleased', state: 'RELEASED', sessionId: uid(37), events: [] },
       ];
       await writeProjectFile(stateDir, p2);
 
@@ -704,15 +704,15 @@ test('project close blocks on open seats, lists every state in text and json, cl
       assert.equal(await runCli(['project', 'close'], eAllTxt.deps), EXIT.REJECTED);
       assert.deepEqual(eAllTxt.out, [
         'close: project "SecondProj" has 9 open seats',
-        'close: seat 11111111 UNCLEAR name="SStartet": run: wsr team drop SStartet',
-        'close: seat 22222222 UNCLEAR name="SUnklar": run: wsr team drop SUnklar',
-        'close: seat 33333333 MODEL name="SModell": run: wsr team continue SModell --force (ask the user first) or wsr team drop SModell',
+        'close: seat 11111111 UNCLEAR name="SStarting": run: wsr team drop SStarting',
+        'close: seat 22222222 UNCLEAR name="SUnclear": run: wsr team drop SUnclear',
+        'close: seat 33333333 MODEL name="SModel": run: wsr team continue SModel --force (ask the user first) or wsr team drop SModel',
         'close: seat 44444444 MODEL_FAILED name="SMFail": run: wsr team continue SMFail --force (ask the user first) or wsr team drop SMFail',
-        'close: seat 55555555 ACTIVE name="SAktiv": run: wsr team release SAktiv',
-        `close: seat 66666666 ASSIGNING name="SZuoOpen": assignment expires at ${dlAssignOpen}`,
-        `close: seat 77777777 ASSIGNING name="SZuoEnd": release starts at ${dlAssignEnded}`,
-        `close: seat 88888888 RELEASING name="SLoesOpen": release expires at ${dlReleaseOpen}`,
-        'close: seat 99999999 RELEASING name="SLoesNone": release not yet sent',
+        'close: seat 55555555 ACTIVE name="SActive": run: wsr team release SActive',
+        `close: seat 66666666 ASSIGNING name="SAssignOpen": assignment expires at ${dlAssignOpen}`,
+        `close: seat 77777777 ASSIGNING name="SAssignEnd": release starts at ${dlAssignEnded}`,
+        `close: seat 88888888 RELEASING name="SReleaseOpen": release expires at ${dlReleaseOpen}`,
+        'close: seat 99999999 RELEASING name="SReleaseNone": release not yet sent',
       ]);
 
       const eAllJson = makeEnv(mainHome, { clock, env: { FACTORY_SESSION_ID: mainId } });

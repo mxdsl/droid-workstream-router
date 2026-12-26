@@ -19,9 +19,9 @@ function localHandoffCopyLists(slot) {
   return { beforeStart, openAtStart };
 }
 
-export async function writeAnfrage({ stateDir, projectId, seat, passcode, at }) {
+export async function writeHandoffRequest({ stateDir, projectId, seat, passcode, at }) {
   if (!stateDir || !isInsideDir(stateDir, os.tmpdir())) {
-    throw new Error(`writeAnfrage: stateDir ${stateDir} must resolve inside os.tmpdir() (${os.tmpdir()})`);
+    throw new Error(`writeHandoffRequest: stateDir ${stateDir} must resolve inside os.tmpdir() (${os.tmpdir()})`);
   }
   const projectsDir = path.join(stateDir, 'projects');
   let projFile;
@@ -30,7 +30,7 @@ export async function writeAnfrage({ stateDir, projectId, seat, passcode, at }) 
   } else {
     const names = (await fsp.readdir(projectsDir)).filter((n) => n.endsWith('.json')).sort();
     if (names.length !== 1) {
-      throw new Error(`writeAnfrage: expected 1 project file when projectId is omitted, found ${names.length}`);
+      throw new Error(`writeHandoffRequest: expected 1 project file when projectId is omitted, found ${names.length}`);
     }
     projFile = path.join(projectsDir, names[0]);
   }
@@ -41,7 +41,7 @@ export async function writeAnfrage({ stateDir, projectId, seat, passcode, at }) 
     return rid === needle || (needle.length === 8 && rid.startsWith(needle));
   });
   if (matches.length !== 1) {
-    throw new Error(`writeAnfrage: expected 1 slot matching ${seat}, found ${matches.length}`);
+    throw new Error(`writeHandoffRequest: expected 1 slot matching ${seat}, found ${matches.length}`);
   }
   const slot = matches[0];
   const slot8 = String(slot.roleId).slice(0, 8).toLowerCase();

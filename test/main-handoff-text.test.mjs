@@ -153,7 +153,7 @@ test('main handoff S14a: A7 commands/ws-handoff.md frontmatter and --main steps 
   // Step 1: update + format 8 + restart + wsr handoff check
   assert.match(body, /format\s+(?:version\s+)?8/i, 'A7 step 1 must require format 8');
   assert.equal(body.includes('`wsr handoff`'), true, 'A7 step 1 must check open handoffs with `wsr handoff`');
-  // Step 2: all 8 JSON keys, keine, no invisible characters or key-like parts
+  // Step 2: all 8 JSON keys, none, no invisible characters or key-like parts
   for (const key of ['task', 'status', 'work_state_ref', 'evidence_ref', 'next_step', 'project_rules', 'user_questions', 'approvals']) {
     assert.equal(body.includes(key), true, `A7 step 2 must name record key "${key}"`);
   }

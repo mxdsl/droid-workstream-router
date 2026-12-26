@@ -184,7 +184,7 @@ test('F29: INVALID_JSON error messages redact API keys, Bearer tokens, fk- token
   );
 });
 
-test('delivery runAttempt classifies malformed 200 as unbekannt (not angenommen) and checkHistory returns UNVERIFIABLE', async () => {
+test('delivery runAttempt classifies malformed 200 as unknown (not accepted) and checkHistory returns UNVERIFIABLE', async () => {
   const { fetch, calls } = makeFakeFetch({
     [`POST /api/v0/sessions/${ID1}/messages`]: { status: 200, text: '<html>Proxy Login</html>' },
     'POST /api/v0/droid/execute': { status: 200, json: { ok: true } },

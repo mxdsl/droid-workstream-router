@@ -103,7 +103,7 @@ const BANNED_UPPER_CODES_RE = new RegExp(
   ].join('|') + ')\\b',
 );
 
-const BANNED_PROSE_RE = /\b(?:Ansehen|Fortsetzen|Verwerfen|Platz|Entscheidung|Bedarf|Risiko|bereits|steht|braucht|setzt|archivieren)\b/;
+const BANNED_PROSE_RE = /\b(?:Ansehen|Fortsetzen|Verwerfen|Platz|Entscheidung|Bedarf|Risiko|bereits|steht|braucht|setzt|archivieren|unklar)\b/i;
 
 async function listFiles(rel) {
   const entries = await fsp.readdir(path.join(REPO_ROOT, rel), { withFileTypes: true });

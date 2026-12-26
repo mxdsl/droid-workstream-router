@@ -302,7 +302,7 @@ async function writeRecordFile(workDir, name, objOrText) {
   return f;
 }
 
-function parseKennwortFromOut(outLines) {
+function parsePasscodeFromOut(outLines) {
   const m = outLines.join('\n').match(/\bpasscode=(handoff-[0-9a-f]{8}-[0-9a-f]{8})\b/i);
   assert.ok(m, `expected passcode= line in stdout, got: ${JSON.stringify(outLines)}`);
   return m[1];
@@ -437,7 +437,7 @@ async function driveNewToConfirm(ws, ctx, {
   if (!kw) {
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: uuidBase });
     assert.equal(rAsk.code, EXIT.PENDING, `handoff ask failed (${rAsk.code}): ${JSON.stringify(rAsk.err)}`);
-    kw = parseKennwortFromOut(rAsk.out);
+    kw = parsePasscodeFromOut(rAsk.out);
   }
   const recFile = await writeRecordFile(ws.workDir, `rec-${uuidBase}.json`, record);
   const newRoutes = {
@@ -502,7 +502,7 @@ test('child handoff S5a: HANDOFF_OK switch stores fromHost, orchestrator model, 
 
     const rAsk = await runAsk(ws, { routes: ctx.routes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     // Send a post-ask ANSWER so the switch produces at least one copy before PREDECESSOR_RELEASE
     await askAndAnswer(ws, {
@@ -528,23 +528,23 @@ test('child handoff S5a: HANDOFF_OK switch stores fromHost, orchestrator model, 
     const swWrite = rSw.projWrites.find((w) => w.snap.handoffs?.some((h) => h.handoffId === flow.handoff.handoffId && h.state === 'SWITCHED'));
     assert.ok(swWrite, 'expected project write transitioning handoff to SWITCHED');
     // PREDECESSOR_RELEASE is first written in the switch write itself, never in an earlier write (S5; catches M12)
-    const firstEntWrite = rSw.projWrites.findIndex((w) => w.snap.slots?.some((s) => s.events?.some((e) => e.typ === 'PREDECESSOR_RELEASE')));
-    assert.equal(firstEntWrite, rSw.projWrites.indexOf(swWrite), 'PREDECESSOR_RELEASE must first be written in the switch write, not before it (M12)');
+    const firstReleaseWrite = rSw.projWrites.findIndex((w) => w.snap.slots?.some((s) => s.events?.some((e) => e.typ === 'PREDECESSOR_RELEASE')));
+    assert.equal(firstReleaseWrite, rSw.projWrites.indexOf(swWrite), 'PREDECESSOR_RELEASE must first be written in the switch write, not before it (M12)');
     const hSw = swWrite.snap.handoffs.find((h) => h.handoffId === flow.handoff.handoffId);
     const slotSw = swWrite.snap.slots[0];
     assert.equal(hSw.fromHost, COMP_SEAT, 'switch write must store fromHost');
     assert.equal(slotSw.models?.orchestrator, 'model-alt', 'switch write must adopt entry.model as slot.models.orchestrator');
     assert.equal(slotSw.request, null, 'switch write must clear slot.request');
 
-    const entlassEvents = slotSw.events.filter((e) => e.typ === 'PREDECESSOR_RELEASE');
-    assert.equal(entlassEvents.length, 1, 'switch write must store exactly 1 PREDECESSOR_RELEASE event');
-    const entEv = entlassEvents[0];
-    assert.equal(hSw.predecessorRelease, entEv.eventId, 'handoff.predecessorRelease must equal PREDECESSOR_RELEASE eventId');
-    assert.equal(entEv.handoffId, flow.handoff.handoffId);
-    assert.equal(entEv.target.sessionId, childId);
-    const entParsed = extractBodyText(entEv.body);
-    assert.equal(entParsed.hdr.typ, 'RELEASE', 'wire header of PREDECESSOR_RELEASE must be RELEASE');
-    assert.equal(entParsed.text, expectedA4(pBefore.name, flow.handoff.handoffId, succId), 'PREDECESSOR_RELEASE text must equal exact A4');
+    const releaseEvents = slotSw.events.filter((e) => e.typ === 'PREDECESSOR_RELEASE');
+    assert.equal(releaseEvents.length, 1, 'switch write must store exactly 1 PREDECESSOR_RELEASE event');
+    const relEv = releaseEvents[0];
+    assert.equal(hSw.predecessorRelease, relEv.eventId, 'handoff.predecessorRelease must equal PREDECESSOR_RELEASE eventId');
+    assert.equal(relEv.handoffId, flow.handoff.handoffId);
+    assert.equal(relEv.target.sessionId, childId);
+    const relParsed = extractBodyText(relEv.body);
+    assert.equal(relParsed.hdr.typ, 'RELEASE', 'wire header of PREDECESSOR_RELEASE must be RELEASE');
+    assert.equal(relParsed.text, expectedA4(pBefore.name, flow.handoff.handoffId, succId), 'PREDECESSOR_RELEASE text must equal exact A4');
 
     // POST order: copies -> release -> ACK
     const posts = timeline.filter((t) => t.kind === 'fetch' && t.method === 'POST');
@@ -569,13 +569,13 @@ test('child handoff S5a: HANDOFF_OK switch stores fromHost, orchestrator model, 
     assert.equal((await readJson(projFile)).slots[0].events.filter((e) => e.typ === 'PREDECESSOR_RELEASE').length, 1, 'still exactly 1 PREDECESSOR_RELEASE (M12)');
 
     // Predecessor ACK ends PREDECESSOR_RELEASE; seat stays ACTIVE with successor and NEVER becomes RELEASED
-    const ackFromPred = buildReply({ typ: 'ACK', ref: entEv.eventId, from: childId, target: mainId });
+    const ackFromPred = buildReply({ typ: 'ACK', ref: relEv.eventId, from: childId, target: mainId });
     const rAckPred = await deliverText(ws.mainHome, ws.workDir, mainId, ackFromPred, { routes: flow.succRoutes, clock, uuidStart: 540 });
     assert.equal(rAckPred.code, EXIT.OK);
     const pAfterAck = await readJson(projFile);
     assert.equal(pAfterAck.slots[0].state, 'ACTIVE', 'predecessor ACK must keep seat ACTIVE');
     assert.equal(pAfterAck.slots[0].sessionId, succId);
-    assert.equal(pAfterAck.slots[0].events.find((e) => e.eventId === entEv.eventId).endState, 'CONFIRMED');
+    assert.equal(pAfterAck.slots[0].events.find((e) => e.eventId === relEv.eventId).endState, 'CONFIRMED');
   });
 
   // 2) Predecessor NACK ends PREDECESSOR_RELEASE; seat STILL stays ACTIVE with successor and NEVER becomes RELEASED
@@ -586,16 +586,16 @@ test('child handoff S5a: HANDOFF_OK switch stores fromHost, orchestrator model, 
     const flow = await driveNewToConfirm(ws, ctx, { succId, clock, uuidBase: 400 });
     const rSw = await deliverText(ws.mainHome, ws.workDir, ctx.mainId, flow.okBody, { routes: flow.succRoutes, clock, uuidStart: 500 });
     assert.equal(rSw.code, EXIT.OK);
-    const entEv = (await readJson(ctx.projFile)).slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
-    assert.ok(entEv);
+    const relEv = (await readJson(ctx.projFile)).slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
+    assert.ok(relEv);
 
-    const nackFromPred = buildReply({ typ: 'NACK', ref: entEv.eventId, from: ctx.childId, target: ctx.mainId, reason: 'UNASSIGNED' });
+    const nackFromPred = buildReply({ typ: 'NACK', ref: relEv.eventId, from: ctx.childId, target: ctx.mainId, reason: 'UNASSIGNED' });
     const rNack = await deliverText(ws.mainHome, ws.workDir, ctx.mainId, nackFromPred, { routes: flow.succRoutes, clock, uuidStart: 520 });
     assert.equal(rNack.code, EXIT.FAIL);
     const pAfter = await readJson(ctx.projFile);
     assert.equal(pAfter.slots[0].state, 'ACTIVE', 'predecessor NACK must keep seat ACTIVE, never RELEASED');
     assert.equal(pAfter.slots[0].sessionId, succId);
-    assert.match(pAfter.slots[0].events.find((e) => e.eventId === entEv.eventId).endState ?? '', /^FAILED/);
+    assert.match(pAfter.slots[0].events.find((e) => e.eventId === relEv.eventId).endState ?? '', /^FAILED/);
   });
 });
 
@@ -700,15 +700,15 @@ test('child handoff S5b: child process exit after switch write before release PO
     assert.equal(res.code, 9, `expected child exit 9, got ${res.code}; stderr=${res.stderr}`);
     assert.equal((await readJson(markerFile)).releasePostCount, 0);
     const pCrash = await readJson(ctx.projFile);
-    const entEv = pCrash.slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
-    assert.ok(entEv, 'PREDECESSOR_RELEASE must be stored after switch write');
-    assert.equal(entEv.attempts.length, 0);
+    const relEv = pCrash.slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
+    assert.ok(relEv, 'PREDECESSOR_RELEASE must be stored after switch write');
+    assert.equal(relEv.attempts.length, 0);
 
     const eTick1 = makeEnv(ws.mainHome, { routes: flow.succRoutes, env: { FACTORY_SESSION_ID: ctx.mainId }, clock, uuidStart: 620 });
     assert.equal(await runCli(['tick'], eTick1.deps), EXIT.OK);
     const relPosts1 = eTick1.posts().filter((c) => c.path === msgsPath(ctx.childId) && headerTyp(c.body?.text) === 'RELEASE');
     assert.equal(relPosts1.length, 1, 'next tick must send PREDECESSOR_RELEASE once');
-    assert.equal(extractBodyText(relPosts1[0].body.text).hdr.eventId, entEv.eventId);
+    assert.equal(extractBodyText(relPosts1[0].body.text).hdr.eventId, relEv.eventId);
 
     // 5 min later (before retry interval) -> 0 POST
     clock.t = T0 + 5 * MIN;
@@ -757,8 +757,8 @@ test('child handoff S5b: child process exit after switch write before release PO
   });
 });
 
-test('child handoff S5c: closing waits for open PREDECESSOR_RELEASE (auto-close after deadline -> ohne Bestätigung (UNVERIFIABLE) + did not confirm; wsr project close -> closed:false + V2 line, then closes with final archive) (catches M13)', { timeout: CASE_MS }, async () => {
-  // 1) Auto-close via closing project waits until PREDECESSOR_RELEASE deadline -> ohne Bestätigung (UNVERIFIABLE) -> closes -> V5 did not confirm
+test('child handoff S5c: closing waits for open PREDECESSOR_RELEASE (auto-close after deadline -> unconfirmed (UNVERIFIABLE) + did not confirm; wsr project close -> closed:false + V2 line, then closes with final archive) (catches M13)', { timeout: CASE_MS }, async () => {
+  // 1) Auto-close via closing project waits until PREDECESSOR_RELEASE deadline -> unconfirmed (UNVERIFIABLE) -> closes -> V5 did not confirm
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const succId = uid(6);
@@ -789,14 +789,14 @@ test('child handoff S5c: closing waits for open PREDECESSOR_RELEASE (auto-close 
     assert.ok(pOpen.closing, 'project should be closing');
     assert.notEqual(pOpen.status, 'CLOSED', 'project must stay open while PREDECESSOR_RELEASE is open (M13)');
 
-    // After 60-min deadline -> PREDECESSOR_RELEASE ends ohne Bestätigung (UNVERIFIABLE), project closes, V5 reports did not confirm
+    // After 60-min deadline -> PREDECESSOR_RELEASE ends unconfirmed (UNVERIFIABLE), project closes, V5 reports did not confirm
     clock.t = T0 + 65 * MIN;
     const eT2 = makeEnv(ws.mainHome, { routes: closingRoutes, env: { FACTORY_SESSION_ID: ctx.mainId }, clock, uuidStart: 560 });
     assert.equal(await runCli(['tick'], eT2.deps), EXIT.UNPROVEN);
     const pClosed = await readJson(ctx.projFile);
     assert.equal(pClosed.status, 'CLOSED', 'project must close once PREDECESSOR_RELEASE ends');
-    const entEv = pClosed.slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
-    assert.equal(entEv.endState, 'UNVERIFIABLE');
+    const relEv = pClosed.slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
+    assert.equal(relEv.endState, 'UNVERIFIABLE');
     assert.equal(pClosed.handoffs[0].archive?.status, 'NOT_RELEASED');
 
     const eSt = makeEnv(ws.mainHome, { routes: closingRoutes, env: { FACTORY_SESSION_ID: ctx.mainId }, clock, uuidStart: 570 });
@@ -823,8 +823,8 @@ test('child handoff S5c: closing waits for open PREDECESSOR_RELEASE (auto-close 
     const rSuccRel = await deliverText(ws.succHome, ws.workDir, succId, eRel.posts().find((c) => c.path === msgsPath(succId)).body.text, { routes: flow.succRoutes, clock, uuidStart: 530 });
     await deliverText(ws.mainHome, ws.workDir, ctx.mainId, rSuccRel.posts()[0].body.text, { routes: flow.succRoutes, clock, uuidStart: 540 });
 
-    const entEv = (await readJson(ctx.projFile)).slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
-    const ev8 = entEv.eventId.slice(0, 8);
+    const relEv = (await readJson(ctx.projFile)).slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
+    const ev8 = relEv.eventId.slice(0, 8);
     const from8 = ctx.childId.slice(0, 8);
 
     const eCl = makeEnv(ws.mainHome, { routes: flow.succRoutes, env: { FACTORY_SESSION_ID: ctx.mainId }, clock, uuidStart: 550 });
@@ -843,7 +843,7 @@ test('child handoff S5c: closing waits for open PREDECESSOR_RELEASE (auto-close 
     assert.equal(JSON.parse(eClJson.out.join('\n')).closed, false);
 
     // End PREDECESSOR_RELEASE via predecessor ACK -> now project close succeeds and sets final archive
-    const ackPred = buildReply({ typ: 'ACK', ref: entEv.eventId, from: ctx.childId, target: ctx.mainId });
+    const ackPred = buildReply({ typ: 'ACK', ref: relEv.eventId, from: ctx.childId, target: ctx.mainId });
     await deliverText(ws.mainHome, ws.workDir, ctx.mainId, ackPred, { routes: flow.succRoutes, clock, uuidStart: 570 });
 
     const eClOk = makeEnv(ws.mainHome, { routes: flow.succRoutes, env: { FACTORY_SESSION_ID: ctx.mainId }, clock, uuidStart: 580 });
@@ -863,7 +863,7 @@ test('child handoff S5d: handoff via handoff start (--passcode) is released the 
 
     const rAsk = await runAsk(ws, { routes: ctx.routes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const recFile = await writeRecordFile(ws.workDir, 's5d.json', makeValidRecord());
 
     const routes = makeSessionRoutes([
@@ -891,13 +891,13 @@ test('child handoff S5d: handoff via handoff start (--passcode) is released the 
 
     const pAfter = await readJson(projFile);
     const hAfter = pAfter.handoffs[0];
-    const entEv = pAfter.slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
-    assert.ok(entEv, 'handoff start switch must create PREDECESSOR_RELEASE');
-    assert.equal(hAfter.predecessorRelease, entEv.eventId);
+    const relEv = pAfter.slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
+    assert.ok(relEv, 'handoff start switch must create PREDECESSOR_RELEASE');
+    assert.equal(hAfter.predecessorRelease, relEv.eventId);
     assert.equal(hAfter.fromHost, COMP_SEAT);
     assert.equal(pAfter.slots[0].request, null);
-    assert.equal(extractBodyText(entEv.body).hdr.typ, 'RELEASE');
-    assert.equal(extractBodyText(entEv.body).text, expectedA4(ctx.proj.name, h.handoffId, succId));
+    assert.equal(extractBodyText(relEv.body).hdr.typ, 'RELEASE');
+    assert.equal(extractBodyText(relEv.body).text, expectedA4(ctx.proj.name, h.handoffId, succId));
     assert.equal(rSw.posts().filter((c) => c.path === msgsPath(childId) && headerTyp(c.body.text) === 'RELEASE').length, 1);
   });
 });
@@ -949,7 +949,7 @@ test('child handoff S5e: child process exit after accepted PREDECESSOR_RELEASE P
   });
 });
 
-test('child handoff S5f: PREDECESSOR_RELEASE deadline ends PROVEN_IN_HISTORY -> archive check runs; ohne Bestätigung (UNVERIFIABLE) and NACK FAILED -> NOT_RELEASED and did not confirm the release', { timeout: CASE_MS }, async () => {
+test('child handoff S5f: PREDECESSOR_RELEASE deadline ends PROVEN_IN_HISTORY -> archive check runs; unconfirmed (UNVERIFIABLE) and NACK FAILED -> NOT_RELEASED and did not confirm the release', { timeout: CASE_MS }, async () => {
   // 1) PROVEN_IN_HISTORY -> archive check runs and reports archived
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
@@ -993,7 +993,7 @@ test('child handoff S5f: PREDECESSOR_RELEASE deadline ends PROVEN_IN_HISTORY -> 
     assert.equal((await readJson(ctx.projFile)).handoffs[0].archive?.status, 'ARCHIVED');
   });
 
-  // 2) Deadline ohne Bestätigung (UNVERIFIABLE) -> NOT_RELEASED (0 home list GET) and did not confirm the release
+  // 2) Deadline unconfirmed (UNVERIFIABLE) -> NOT_RELEASED (0 home list GET) and did not confirm the release
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const succId = uid(11);
@@ -1035,16 +1035,16 @@ test('child handoff S5f: PREDECESSOR_RELEASE deadline ends PROVEN_IN_HISTORY -> 
 
     const rSw = await deliverText(ws.mainHome, ws.workDir, ctx.mainId, flow.okBody, { routes: flow.succRoutes, clock, uuidStart: 500 });
     assert.equal(rSw.code, EXIT.OK);
-    const entEv = (await readJson(ctx.projFile)).slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
-    assert.ok(entEv, 'expected stored PREDECESSOR_RELEASE');
+    const relEv = (await readJson(ctx.projFile)).slots[0].events.find((e) => e.typ === 'PREDECESSOR_RELEASE');
+    assert.ok(relEv, 'expected stored PREDECESSOR_RELEASE');
 
     // Predecessor sends NACK UNASSIGNED at T0 + 1 min -> literal FAILED
     clock.t = T0 + 1 * MIN;
-    const nackFromPred = buildReply({ typ: 'NACK', ref: entEv.eventId, from: ctx.childId, target: ctx.mainId, reason: 'UNASSIGNED' });
+    const nackFromPred = buildReply({ typ: 'NACK', ref: relEv.eventId, from: ctx.childId, target: ctx.mainId, reason: 'UNASSIGNED' });
     const rNack = await deliverText(ws.mainHome, ws.workDir, ctx.mainId, nackFromPred, { routes: flow.succRoutes, clock, uuidStart: 510 });
     assert.equal(rNack.code, EXIT.FAIL);
     assert.match(
-      (await readJson(ctx.projFile)).slots[0].events.find((e) => e.eventId === entEv.eventId).endState ?? '',
+      (await readJson(ctx.projFile)).slots[0].events.find((e) => e.eventId === relEv.eventId).endState ?? '',
       /^FAILED/,
       'NACK UNASSIGNED must end PREDECESSOR_RELEASE with FAILED',
     );
@@ -1096,7 +1096,7 @@ test('child handoff S5g: copy cut (a)(b)(c)(e)(f) — pre-ask open ANSWER confir
     // Run wsr handoff ask -> captures A1 in request.openAtStart
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const askEvId = (await readJson(projFile)).slots[0].request.eventId;
 
     // (a) Counterexample E12 (catches M16): predecessor confirms A1 AFTER handoff ask and BEFORE STARTING!
@@ -1185,7 +1185,7 @@ test('child handoff S5g: copy cut (a)(b)(c)(e)(f) — pre-ask open ANSWER confir
     });
     const rAsk = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
 
     // Predecessor confirms A1 BEFORE handoff start
     const rChildA1 = await deliverText(ws.childHome, ws.workDir, childId, q1.ansPost.body.text, { routes: baseRoutes, clock, uuidStart: 310 });
@@ -1232,11 +1232,11 @@ test('child handoff S5h: copy cut (d) — G3 takeover & G4 resume preserve lists
     // Ask B (replaces request while A is still open; A must NOT be in B's openAtStart)
     const rAskB = await runAsk(ws, { routes: baseRoutes, mainId, seatName: seat.name, clock, uuidStart: 310 });
     assert.equal(rAskB.code, EXIT.PENDING, JSON.stringify(rAskB.err));
-    const kwB = parseKennwortFromOut(rAskB.out);
-    const anfrageB = (await readJson(projFile)).slots[0].request;
-    const askBEvId = anfrageB.eventId;
-    assert.equal(anfrageB.openAtStart.includes(askAEvId), false, 'open ask A must not be in ask B openAtStart');
-    assert.equal(anfrageB.openAtStart.includes(askBEvId), false, 'ask B must not be in its own openAtStart');
+    const kwB = parsePasscodeFromOut(rAskB.out);
+    const requestB = (await readJson(projFile)).slots[0].request;
+    const askBEvId = requestB.eventId;
+    assert.equal(requestB.openAtStart.includes(askAEvId), false, 'open ask A must not be in ask B openAtStart');
+    assert.equal(requestB.openAtStart.includes(askBEvId), false, 'ask B must not be in its own openAtStart');
 
     // Normal role message after ask B (via question + answer)
     const qAfterB = await askAndAnswer(ws, {
@@ -1276,8 +1276,8 @@ test('child handoff S5h: copy cut (d) — G3 takeover & G4 resume preserve lists
           if (!resumed) {
             resumed = true;
             const pTake = await readJson(projFile);
-            assert.deepEqual(pTake.handoffs[0].beforeStart, anfrageB.beforeStart, 'G3 takeover must preserve beforeStart');
-            assert.deepEqual(pTake.handoffs[0].openAtStart, anfrageB.openAtStart, 'G3 takeover must preserve openAtStart');
+            assert.deepEqual(pTake.handoffs[0].beforeStart, requestB.beforeStart, 'G3 takeover must preserve beforeStart');
+            assert.deepEqual(pTake.handoffs[0].openAtStart, requestB.openAtStart, 'G3 takeover must preserve openAtStart');
 
             const resRoutes = { ...baseRoutes, ...makeModelCheckRoutes(hitId, { answerModelId: 'model-orch' }) };
             const eRes = makeEnv(ws.mainHome, { routes: resRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 420 });
@@ -1296,8 +1296,8 @@ test('child handoff S5h: copy cut (d) — G3 takeover & G4 resume preserve lists
     assert.ok(handoffPostBody, 'expected HANDOFF from resumed G4 call');
 
     const pRes = await readJson(projFile);
-    assert.deepEqual(pRes.handoffs[0].beforeStart, anfrageB.beforeStart, 'G4 resume must preserve beforeStart');
-    assert.deepEqual(pRes.handoffs[0].openAtStart, anfrageB.openAtStart, 'G4 resume must preserve openAtStart');
+    assert.deepEqual(pRes.handoffs[0].beforeStart, requestB.beforeStart, 'G4 resume must preserve beforeStart');
+    assert.deepEqual(pRes.handoffs[0].openAtStart, requestB.openAtStart, 'G4 resume must preserve openAtStart');
     const id8 = pRes.handoffs[0].handoffId.slice(0, 8);
 
     // Complete switch
@@ -1579,7 +1579,7 @@ test('child handoff S6b: restart (R2-05) — predecessor accepts a retried RELEA
       const rSw = await deliverText(ws.mainHome, ws.workDir, mainId, flow.okBody, { routes: flow.succRoutes, clock, uuidStart: 500 });
       assert.equal(rSw.code, EXIT.OK);
 
-      // Past deadline without ACK -> PREDECESSOR_RELEASE endet ohne Bestätigung (UNVERIFIABLE) and main reports did not confirm
+      // Past deadline without ACK -> PREDECESSOR_RELEASE ends unconfirmed (UNVERIFIABLE) and main reports did not confirm
       const emptyHistRoutes = {
         ...flow.succRoutes,
         [`GET ${msgsPath(childId)}`]: { status: 200, json: { messages: [], pagination: { hasMore: false, nextCursor: null } } },
@@ -1662,8 +1662,8 @@ test('child handoff S6c: restart after history evidence (R2-05) — RELEASE only
       clock.t = T0 + 137 * MIN;
       const eT3 = makeEnv(ws.mainHome, { routes: histRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 540 });
       assert.equal(await runCli(['tick'], eT3.deps), EXIT.OK);
-      const stand = (await readJson(ctx.projFile)).handoffs[0].archive?.status;
-      assert.ok(stand === 'NOT_ARCHIVED' || stand === 'UNCHECKABLE', `expected NOT_ARCHIVED or UNCHECKABLE, got ${stand}`);
+      const status = (await readJson(ctx.projFile)).handoffs[0].archive?.status;
+      assert.ok(status === 'NOT_ARCHIVED' || status === 'UNCHECKABLE', `expected NOT_ARCHIVED or UNCHECKABLE, got ${status}`);
 
       const eSt = makeEnv(ws.mainHome, { routes: histRoutes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 550 });
       await runCli(['status'], eSt.deps);
@@ -1685,7 +1685,7 @@ test('child handoff S6c: restart after history evidence (R2-05) — RELEASE only
 // S9: Full run (done_when)
 // ============================================================================
 
-test('child handoff S9a: full 3-home end-to-end run (ask -> send/receive record -> handoff new -> HANDOFF/ACK/DATEN/confirm -> switch -> release -> archive-self -> tick reports archived -> post-switch WORK & question/answer on successor, predecessor question rejected)', { timeout: CASE_MS }, async () => {
+test('child handoff S9a: full 3-home end-to-end run (ask -> send/receive record -> handoff new -> HANDOFF/ACK/DATA/confirm -> switch -> release -> archive-self -> tick reports archived -> post-switch WORK & question/answer on successor, predecessor question rejected)', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const succId = uid(40);
@@ -1722,7 +1722,7 @@ test('child handoff S9a: full 3-home end-to-end run (ask -> send/receive record 
     // 1) wsr handoff ask -> deliver WORK (A6) to predecessor
     const rAsk = await runAsk(ws, { routes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const askPost = rAsk.posts().find((c) => c.path === msgsPath(childId) && headerTyp(c.body.text) === 'WORK');
     assert.ok(askPost);
     const rPredAsk = await deliverText(ws.childHome, ws.workDir, childId, askPost.body.text, { routes, clock, uuidStart: 310 });
@@ -1813,7 +1813,7 @@ test('child handoff S9a: full 3-home end-to-end run (ask -> send/receive record 
   });
 });
 
-test('child handoff S9b: counter-test without confirm — until bis + 10 min no seat change, 0 POST to predecessor, predecessor stays member and its question is accepted', { timeout: CASE_MS }, async () => {
+test('child handoff S9b: counter-test without confirm — until deadline + 10 min no seat change, 0 POST to predecessor, predecessor stays member and its question is accepted', { timeout: CASE_MS }, async () => {
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const succId = uid(41);
@@ -1832,7 +1832,7 @@ test('child handoff S9b: counter-test without confirm — until bis + 10 min no 
 
     const rAsk = await runAsk(ws, { routes, mainId, seatName: seat.name, clock, uuidStart: 300 });
     assert.equal(rAsk.code, EXIT.PENDING, JSON.stringify(rAsk.err));
-    const kw = parseKennwortFromOut(rAsk.out);
+    const kw = parsePasscodeFromOut(rAsk.out);
     const askPost = rAsk.posts().find((c) => c.path === msgsPath(childId) && headerTyp(c.body.text) === 'WORK');
     const rPredAsk = await deliverText(ws.childHome, ws.workDir, childId, askPost.body.text, { routes, clock, uuidStart: 310 });
     await deliverText(ws.mainHome, ws.workDir, mainId, rPredAsk.posts()[0].body.text, { routes, clock, uuidStart: 315 });
@@ -1852,9 +1852,9 @@ test('child handoff S9b: counter-test without confirm — until bis + 10 min no 
     const rAckData = await deliverText(ws.mainHome, ws.workDir, mainId, rData.posts()[0].body.text, { routes, clock, uuidStart: 375 });
     assert.equal(rAckData.posts().filter((c) => c.path === msgsPath(childId)).length, 0);
 
-    // Advance clock to bis + 10 min (50 + 10 = 60 min) -> run tick in main and successor
-    const bisMs = Date.parse((await readJson(projFile)).handoffs[0].until);
-    clock.t = bisMs + 10 * MIN;
+    // Advance clock to until + 10 min (50 + 10 = 60 min) -> run tick in main and successor
+    const untilMs = Date.parse((await readJson(projFile)).handoffs[0].until);
+    clock.t = untilMs + 10 * MIN;
     const eMainTick = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 400 });
     assert.equal(await runCli(['tick'], eMainTick.deps), EXIT.OK);
     assert.equal(eMainTick.posts().filter((c) => c.path === msgsPath(childId)).length, 0, '0 POST to predecessor without confirm');

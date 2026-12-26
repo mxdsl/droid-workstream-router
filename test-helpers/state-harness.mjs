@@ -404,7 +404,7 @@ export async function createActiveProjectWithSeat({
   seatName = 'Worker',
   hostComputerId = COMP_MAIN,
   passcode = 'handoff-kw-1',
-  withAnfrage = true,
+  withRequest = true,
   questions = [],
   handoffs = [],
   slotEvents = [],
@@ -438,7 +438,7 @@ export async function createActiveProjectWithSeat({
       state: 'ACTIVE',
       workText: 'Primary task',
       handoffSeq: 0,
-      ...(withAnfrage ? {
+      ...(withRequest ? {
         request: {
           passcode,
           from: childId,

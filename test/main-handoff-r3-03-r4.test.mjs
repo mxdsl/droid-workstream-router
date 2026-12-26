@@ -109,7 +109,7 @@ function buildSizedMainRecord(proj, { targetBytes, seq }) {
   return { ...baseRec, user_questions: 'n'.repeat(needed) };
 }
 
-async function seedProjectWithUnklarM9(root, { seatCount = 185 } = {}) {
+async function seedProjectWithUnclearM9(root, { seatCount = 185 } = {}) {
   const home = path.join(root, 'home');
   const work = path.join(root, 'work');
   const stateDir = path.join(home, STATE_DIR_NAME);
@@ -210,8 +210,8 @@ function modelCheckRoutes(succId) {
 test('R3-03: --replace on /m9 with empty search rechecks size for /m10 BEFORE starting /m10 and rejects with exit 2 and 0 createWorkstream POSTs', { timeout: CASE_MS }, async () => {
   await withTempDir(async (root) => {
     const clock = { t: T0 };
-    const { home, work, projFile, proj, mainId, h9Id } = await seedProjectWithUnklarM9(root);
-    const recFile = path.join(work, 'rec-48000-at-nr9.json');
+    const { home, work, projFile, proj, mainId, h9Id } = await seedProjectWithUnclearM9(root);
+    const recFile = path.join(work, 'rec-48000-at-seq9.json');
     // 48,000 B at seq=9 -> 48,002 B at seq=10
     await writeJson(recFile, buildSizedMainRecord(proj, { targetBytes: HANDOFF_DATA_MAX_BYTES, seq: 9 }));
 
@@ -250,8 +250,8 @@ test('R3-03 control: --replace on /m9 with 48,000 B record still takes over /m9 
   await withTempDir(async (root) => {
     const clock = { t: T0 };
     const succ9Id = uid(89);
-    const { home, work, proj, mainId, mainRoleId } = await seedProjectWithUnklarM9(root);
-    const recFile = path.join(work, 'rec-48000-at-nr9.json');
+    const { home, work, proj, mainId, mainRoleId } = await seedProjectWithUnclearM9(root);
+    const recFile = path.join(work, 'rec-48000-at-seq9.json');
     await writeJson(recFile, buildSizedMainRecord(proj, { targetBytes: HANDOFF_DATA_MAX_BYTES, seq: 9 }));
 
     let createCalls = 0;
@@ -279,8 +279,8 @@ test('R3-03 control: --replace on /m9 with 48,000 B record still takes over /m9 
   await withTempDir(async (root) => {
     const clock = { t: T0 };
     const succ10Id = uid(90);
-    const { home, work, projFile, proj, mainId, mainRoleId } = await seedProjectWithUnklarM9(root);
-    const recFile = path.join(work, 'rec-48000-at-nr10.json');
+    const { home, work, projFile, proj, mainId, mainRoleId } = await seedProjectWithUnclearM9(root);
+    const recFile = path.join(work, 'rec-48000-at-seq10.json');
     await writeJson(recFile, buildSizedMainRecord(proj, { targetBytes: HANDOFF_DATA_MAX_BYTES, seq: 10 }));
 
     const createdTitles = [];

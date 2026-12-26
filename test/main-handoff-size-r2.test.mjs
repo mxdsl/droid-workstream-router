@@ -172,7 +172,7 @@ async function setupLargeProject(ws, { clock, seatCount = 150, withOpenQuestion 
   return { routes, stateDir, projFile, proj, mainId, succId };
 }
 
-function buildSizedMainRecord(proj, { targetBytes, withWeitereFragen = false, withKeptQuestion = null }) {
+function buildSizedMainRecord(proj, { targetBytes, withMoreQuestions = false, withKeptQuestion = null }) {
   const seats = proj.slots.map((s) => ({ role: s.roleId, name: s.name, session: s.sessionId }));
   const baseRec = {
     ...DEFAULT_MAIN_RECORD,
@@ -192,7 +192,7 @@ function buildSizedMainRecord(proj, { targetBytes, withWeitereFragen = false, wi
       predecessor: proj.main.sessionId,
       successor: PROBE_UUID,
       open_questions: withKeptQuestion ? [withKeptQuestion] : [],
-      ...(withWeitereFragen ? { more_questions: 1 } : {}),
+      ...(withMoreQuestions ? { more_questions: 1 } : {}),
       seats,
     };
     return Buffer.byteLength(`handoff=${PROBE_UUID} seq=1\n\n${JSON.stringify(rec)}`, 'utf8');
@@ -272,7 +272,7 @@ test('AR-01 boundary with 1 open child question: 48,000 B (with more_questions) 
     const clock = { t: T0 };
     const ctx = await setupLargeProject(ws, { clock, seatCount: 150, withOpenQuestion: true });
     const recFile = path.join(ws.workDir, 'exact-48000-withq-trimmed.json');
-    await writeJson(recFile, buildSizedMainRecord(ctx.proj, { targetBytes: HANDOFF_DATA_MAX_BYTES, withWeitereFragen: true }));
+    await writeJson(recFile, buildSizedMainRecord(ctx.proj, { targetBytes: HANDOFF_DATA_MAX_BYTES, withMoreQuestions: true }));
 
     const r = await deliverOfferAndReceiveData(ws, ctx, recFile, clock);
     assert.equal(r.code, EXIT.PENDING, `48,000 B with more_questions:1 must be accepted: ${JSON.stringify(r.eNew.err)}`);
@@ -286,7 +286,7 @@ test('AR-01 boundary with 1 open child question: 48,000 B (with more_questions) 
     const clock = { t: T0 };
     const ctx = await setupLargeProject(ws, { clock, seatCount: 150, withOpenQuestion: true });
     const recFile = path.join(ws.workDir, 'over-48001-withq-trimmed.json');
-    await writeJson(recFile, buildSizedMainRecord(ctx.proj, { targetBytes: HANDOFF_DATA_MAX_BYTES + 1, withWeitereFragen: true }));
+    await writeJson(recFile, buildSizedMainRecord(ctx.proj, { targetBytes: HANDOFF_DATA_MAX_BYTES + 1, withMoreQuestions: true }));
     const rawBefore = await fsp.readFile(ctx.projFile);
 
     const e = makeEnv(ws.mainHome, { routes: ctx.routes, env: { FACTORY_SESSION_ID: ctx.mainId }, clock, uuidStart: 500 });

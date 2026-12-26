@@ -5,6 +5,8 @@ section to `## v<version>`.
 
 ## Unreleased
 
+- Fixed: the note that `wsr team drop` prints for an unclear start is in English.
+
 ## v2.11.1
 
 - Fixed: the recovery commands that `wsr handoff new` prints quote seat names, and on Windows also paths and names with

@@ -383,11 +383,11 @@ test('main handoff S11a: archive-self from M1 -> MAIN_SWITCH_OPEN (0 HTTP) for (
     const slotB8 = seatB.roleId.slice(0, 8).toLowerCase();
     const atIso = new Date(clock.t).toISOString();
 
-    const { mainwechselEventIds, takeoverEventId } = await switchByHand({
+    const { mainSwitchEventIds, takeoverEventId } = await switchByHand({
       stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
       handoffId, at: atIso, status: 'OPEN',
     });
-    const mwEvId = mainwechselEventIds[0];
+    const mwEvId = mainSwitchEventIds[0];
     await markPostSwitchEventStates(projFile, { mwState: 'OPEN', takeoverState: 'OPEN', atIso });
 
     // Also add an open slot WORK from M1 and an open forwarding MSG from M1 in p.mainEvents;
@@ -492,13 +492,13 @@ test('main handoff S11b: completion message (A10) and completedAt written in one
     const { mainId, succId, childAId, projectName, routes, mainStateDir, projFile, proj } = ctx;
     const atIso = new Date(clock.t).toISOString();
 
-    const { mainwechselEventIds } = await switchByHand({
+    const { mainSwitchEventIds } = await switchByHand({
       stateDir: mainStateDir, projectId: proj.projectId, successorId: succId,
       handoffId, at: atIso, status: 'OPEN',
     });
     await markPostSwitchEventStates(projFile, { mwState: 'OPEN', takeoverState: 'CONFIRMED', atIso });
 
-    const mwAck = buildReply({ typ: 'ACK', ref: mainwechselEventIds[0], from: childAId, target: succId });
+    const mwAck = buildReply({ typ: 'ACK', ref: mainSwitchEventIds[0], from: childAId, target: succId });
     const rAckS = await deliverText(ws.mainHome, ws.workDir, succId, mwAck, { routes, clock, uuidStart: 300 });
     assert.equal(rAckS.code, EXIT.OK, JSON.stringify(rAckS.err));
 
@@ -510,10 +510,10 @@ test('main handoff S11b: completion message (A10) and completedAt written in one
       return Boolean(h?.completedAt && comp);
     });
     assert.ok(compWrites.length >= 1, 'S receiving last MAIN_SWITCH ACK must set completedAt and add completion MSG in one write');
-    const firstWithAbschluss = rAckS.orderedWrites.find(
+    const firstWithCompletedAt = rAckS.orderedWrites.find(
       (w) => w.rel === projRel && (w.snap?.handoffs ?? []).find((x) => x.handoffId === handoffId)?.completedAt,
     );
-    const compInSameWrite = (firstWithAbschluss.snap.mainEvents ?? []).filter((e) => e.typ === 'MSG' && e.target?.sessionId === mainId);
+    const compInSameWrite = (firstWithCompletedAt.snap.mainEvents ?? []).filter((e) => e.typ === 'MSG' && e.target?.sessionId === mainId);
     assert.equal(compInSameWrite.length, 1, 'completion MSG must appear in the exact same write as completedAt');
     assert.equal(extractMessageText(compInSameWrite[0].body), expectedA10CompletionText({ projectName, handoffId }));
     assert.equal(headerOf(compInSameWrite[0].body).from, succId);
@@ -541,11 +541,11 @@ test('main handoff S11b: completion message (A10) and completedAt written in one
     assert.equal(rAckM1.code, EXIT.OK, JSON.stringify(rAckM1.err));
 
     const projRel = `projects/${proj.projectId}.json`;
-    const firstWithAbschluss = rAckM1.orderedWrites.find(
+    const firstWithCompletedAt = rAckM1.orderedWrites.find(
       (w) => w.rel === projRel && (w.snap?.handoffs ?? []).find((x) => x.handoffId === handoffId)?.completedAt,
     );
-    assert.ok(firstWithAbschluss, 'M1 finishing last open event via W2 must set completedAt');
-    const compInSameWrite = (firstWithAbschluss.snap.mainEvents ?? []).filter((e) => e.typ === 'MSG' && e.target?.sessionId === mainId);
+    assert.ok(firstWithCompletedAt, 'M1 finishing last open event via W2 must set completedAt');
+    const compInSameWrite = (firstWithCompletedAt.snap.mainEvents ?? []).filter((e) => e.typ === 'MSG' && e.target?.sessionId === mainId);
     assert.equal(compInSameWrite.length, 1, 'completion MSG must be written in the same write as completedAt');
     assert.equal(extractMessageText(compInSameWrite[0].body), expectedA10CompletionText({ projectName, handoffId }));
   });
@@ -570,11 +570,11 @@ test('main handoff S11b: completion message (A10) and completedAt written in one
     await runCli(['tick'], eTick.deps);
 
     const projRel = `projects/${proj.projectId}.json`;
-    const firstWithAbschluss = eTick.orderedWrites.find(
+    const firstWithCompletedAt = eTick.orderedWrites.find(
       (w) => w.rel === projRel && (w.snap?.handoffs ?? []).find((x) => x.handoffId === handoffId)?.completedAt,
     );
-    assert.ok(firstWithAbschluss, 'idle tick with nothing else due must set completedAt');
-    const compInSameWrite = (firstWithAbschluss.snap.mainEvents ?? []).filter((e) => e.typ === 'MSG' && e.target?.sessionId === mainId);
+    assert.ok(firstWithCompletedAt, 'idle tick with nothing else due must set completedAt');
+    const compInSameWrite = (firstWithCompletedAt.snap.mainEvents ?? []).filter((e) => e.typ === 'MSG' && e.target?.sessionId === mainId);
     assert.equal(compInSameWrite.length, 1);
     assert.equal(extractMessageText(compInSameWrite[0].body), expectedA10CompletionText({ projectName, handoffId }));
 
@@ -859,7 +859,7 @@ test('main handoff S11d: W6 project close with open archive check sets UNCHECKAB
     const pClosed = await readJson(projFile);
     assert.equal(pClosed.status, 'CLOSED');
     const hClosed = pClosed.handoffs.find((x) => x.handoffId === handoffId);
-    assert.equal(hClosed.archive?.status, 'UNCHECKABLE', `finalizeArchivOnClose must set UNCHECKABLE without predecessorRelease, got ${JSON.stringify(hClosed.archive)}`);
+    assert.equal(hClosed.archive?.status, 'UNCHECKABLE', `finalizeArchiveOnClose must set UNCHECKABLE without predecessorRelease, got ${JSON.stringify(hClosed.archive)}`);
     assert.notEqual(hClosed.archive?.status, 'NOT_RELEASED');
   });
 });

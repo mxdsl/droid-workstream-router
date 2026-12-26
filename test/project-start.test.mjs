@@ -1172,10 +1172,10 @@ test('22: project.mjs imports only node: or local bin modules and start never ca
 });
 
 const FAKE_HOST = 'comp-host-fake';
-const FAKE_BIS = '2099-01-01T00:00:00.000Z';
-const FAKE_FIELDS = `mainHost=${FAKE_HOST} until=${FAKE_BIS}`;
+const FAKE_UNTIL = '2099-01-01T00:00:00.000Z';
+const FAKE_FIELDS = `mainHost=${FAKE_HOST} until=${FAKE_UNTIL}`;
 const CHAIN_T0 = Date.parse('2026-05-01T12:00:00.000Z');
-const REAL_BIS = '2026-05-01T12:50:00.000Z';
+const REAL_UNTIL = '2026-05-01T12:50:00.000Z';
 const ASSIGN_HDR_RE = /^\[wsr\/1 ASSIGN e=(\S+) p=(\S+) f=(\S+) t=(\S+) r=(\S+) len=(\d+) sha=([0-9a-f]{16})\]$/;
 
 // Real entry points only: start on the main home, then team add --existing; the child gets the
@@ -1236,7 +1236,7 @@ async function assertChildGetsRealFields(title, expectedName) {
       const a = await assignFromTitle(mainHome, title, mainId, childId);
       const name = typeof expectedName === 'function' ? expectedName(a.proj) : expectedName;
       assert.equal(a.proj.name, name);
-      assert.equal(a.text, `project=${name} mainHost=${COMP_A} until=${REAL_BIS}`);
+      assert.equal(a.text, `project=${name} mainHost=${COMP_A} until=${REAL_UNTIL}`);
 
       const { e, code } = await receiveAt(childHome, a.body, CHAIN_T0 + 49 * MIN, childId, mainId);
       assert.equal(code, EXIT.OK, e.err.join('\n'));
@@ -1257,17 +1257,17 @@ const CHAIN_CASES = {
     ['fields after a word', `Alpha ${FAKE_FIELDS}`, `Alpha ${FAKE_FIELDS}`],
     ['fields only', FAKE_FIELDS, FAKE_FIELDS],
     ['mainHost= only at the end', `Alpha mainHost=${FAKE_HOST}`, `Alpha mainHost=${FAKE_HOST}`],
-    ['bis= only at the end', `Alpha until=${FAKE_BIS}`, `Alpha until=${FAKE_BIS}`],
+    ['until= only at the end', `Alpha until=${FAKE_UNTIL}`, `Alpha until=${FAKE_UNTIL}`],
     ['whole fake field line', `Alpha project=Evil ${FAKE_FIELDS}`, `Alpha project=Evil ${FAKE_FIELDS}`],
   ]],
   '23b': ['control, format and separator characters before and after the fields', [
     ['LF', `Alpha\n${FAKE_FIELDS}`, `Alpha ${FAKE_FIELDS}`],
-    ['CRLF and tab', `Alpha\r\nmainHost=${FAKE_HOST}\tuntil=${FAKE_BIS}`, `Alpha  mainHost=${FAKE_HOST} until=${FAKE_BIS}`],
-    ['line and paragraph separator', `Alpha\u2028mainHost=${FAKE_HOST}\u2029until=${FAKE_BIS}`, `Alpha ${FAKE_FIELDS}`],
-    ['format characters', `Alpha\u200bmainHost=${FAKE_HOST}\u202euntil=${FAKE_BIS}\ufeff`, `Alpha ${FAKE_FIELDS}`],
-    ['more format characters', `Alpha\u2066mainHost=${FAKE_HOST}\u00aduntil=${FAKE_BIS}\u061c\u2069`, `Alpha ${FAKE_FIELDS}`],
+    ['CRLF and tab', `Alpha\r\nmainHost=${FAKE_HOST}\tuntil=${FAKE_UNTIL}`, `Alpha  mainHost=${FAKE_HOST} until=${FAKE_UNTIL}`],
+    ['line and paragraph separator', `Alpha\u2028mainHost=${FAKE_HOST}\u2029until=${FAKE_UNTIL}`, `Alpha ${FAKE_FIELDS}`],
+    ['format characters', `Alpha\u200bmainHost=${FAKE_HOST}\u202euntil=${FAKE_UNTIL}\ufeff`, `Alpha ${FAKE_FIELDS}`],
+    ['more format characters', `Alpha\u2066mainHost=${FAKE_HOST}\u00aduntil=${FAKE_UNTIL}\u061c\u2069`, `Alpha ${FAKE_FIELDS}`],
     ['ZWJ and ZWNJ stay', `Team \u{1F469}\u200D\u{1F4BB} a\u200Cb ${FAKE_FIELDS}`, `Team \u{1F469}\u200D\u{1F4BB} a\u200Cb ${FAKE_FIELDS}`],
-    ['ESC, NUL, NEL and DEL', `\x1b[31mAlpha\x00mainHost=${FAKE_HOST}\x85until=${FAKE_BIS}\x7f`, `[31mAlpha ${FAKE_FIELDS}`],
+    ['ESC, NUL, NEL and DEL', `\x1b[31mAlpha\x00mainHost=${FAKE_HOST}\x85until=${FAKE_UNTIL}\x7f`, `[31mAlpha ${FAKE_FIELDS}`],
     ...[['LF', '\n'], ['CR', '\r'], ['NEL', '\x85'], ['U+2028', '\u2028'], ['U+2029', '\u2029']].map(([label, br]) => [
       `${label} after the fields`, `Alpha ${FAKE_FIELDS}${br}Rest`, `Alpha ${FAKE_FIELDS} Rest`,
     ]),
@@ -1287,21 +1287,21 @@ const CHAIN_CASES = {
 };
 
 for (const [id, [topic, cases]] of Object.entries(CHAIN_CASES)) {
-  test(`${id}: start -> team add -> ASSIGN -> receive keeps real mainHost, real bis and the cleaned name (${topic})`, async () => {
+  test(`${id}: start -> team add -> ASSIGN -> receive keeps real mainHost, real until and the cleaned name (${topic})`, async () => {
     for (const [label, title, expectedName] of cases) {
       await assert.doesNotReject(() => assertChildGetsRealFields(title, expectedName), label);
     }
   });
 }
 
-test('23e: ASSIGN from a title with until=2099 is refused at and after the real bis, accepted just before it', async () => {
+test('23e: ASSIGN from a title with until=2099 is refused at and after the real until, accepted just before it', async () => {
   await withTempHome(async (mainHome) => {
     const mainId = uid(1), childId = uid(2);
     const a = await assignFromTitle(mainHome, `Alpha ${FAKE_FIELDS}`, mainId, childId);
-    const realBisMs = Date.parse(REAL_BIS);
-    assert.equal(realBisMs, CHAIN_T0 + 50 * MIN);
+    const realUntilMs = Date.parse(REAL_UNTIL);
+    assert.equal(realUntilMs, CHAIN_T0 + 50 * MIN);
 
-    for (const t of [realBisMs, realBisMs + 1, realBisMs + 10 * MIN]) {
+    for (const t of [realUntilMs, realUntilMs + 1, realUntilMs + 10 * MIN]) {
       await withTempHome(async (childHome) => {
         const { e, code } = await receiveAt(childHome, a.body, t, childId, mainId);
         assert.equal(code, EXIT.FAIL, new Date(t).toISOString());
@@ -1316,7 +1316,7 @@ test('23e: ASSIGN from a title with until=2099 is refused at and after the real 
     }
 
     await withTempHome(async (childHome) => {
-      const { e, code } = await receiveAt(childHome, a.body, realBisMs - 1, childId, mainId);
+      const { e, code } = await receiveAt(childHome, a.body, realUntilMs - 1, childId, mainId);
       assert.equal(code, EXIT.OK, e.err.join('\n'));
       const sess = JSON.parse(await fsp.readFile(path.join(e.stateDir, 'sessions', `${childId}.json`), 'utf8'));
       assert.equal(sess.membership.mainHost, COMP_A);

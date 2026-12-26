@@ -175,7 +175,7 @@ test('M5 wsr.mjs delegates maintenance to maintenance.mjs and imports no low-lev
     'hasMissingHandoffOk', 'hasPendingMainCompletions', 'inspectClosingWork', 'needsRestart',
     'processArchiveChecks', 'processClosingCompletion', 'processClosingWork', 'processMainChecks',
     'processMainCompletions', 'processNotices', 'processRestarts', 'processSuccessorHandoffs',
-    'takeArchiveHints', 'takeMainwechselHints', 'takeSuccessorHandoffHints',
+    'takeArchiveHints', 'takeMainSwitchHints', 'takeSuccessorHandoffHints',
   ];
   const found = forbidden.filter((name) => new RegExp(`\\b${name}\\b`).test(src));
   assert.deepEqual(found, [], `wsr.mjs still references low-level maintenance workers: ${found.join(', ')}`);

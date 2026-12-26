@@ -705,7 +705,7 @@ async function runTeamManage(ctx, key) {
     }
     const next = { ...base, state: 'DISCARDED' };
     await saveSlot(sdir, p, next, d);
-    const note = cmd !== 'team drop' ? null : st === 'UNCLEAR' ? 'Start unklar'
+    const note = cmd !== 'team drop' ? null : st === 'UNCLEAR' ? 'start unclear'
       : (s.source?.kind === 'template' ? 'continues running without a project; archive if no longer needed' : null);
     return { seat: next, note, exit: 0 };
   });

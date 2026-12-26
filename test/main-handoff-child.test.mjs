@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { CODE_VERSION, FORMAT_VERSION, STATE_DIR_NAME, resolveStateDir } from '../workstream-router/bin/state.mjs';
 import { buildMessage, buildReply, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
-import { mainwechselText, switchByHand } from './helpers/main-handoff.mjs';
-import { writeAnfrage } from './helpers/handoff-request.mjs';
+import { mainSwitchText, switchByHand } from './helpers/main-handoff.mjs';
+import { writeHandoffRequest } from './helpers/handoff-request.mjs';
 import { OS_LOCK } from './helpers/platform.mjs';
 import { readJson, writeJson } from '../test-helpers/json-files.mjs';
 import { isInsideDir, normPath } from '../test-helpers/state-paths.mjs';
@@ -202,7 +202,7 @@ async function setupChildMembership(ws, {
   return { routes, mainStateDir, childStateDir, childHome, projFile, proj, seat, mainId, succId, childId, clock };
 }
 
-function buildMainwechselMsg({ eventId, proj, seat, from, target, handoffId, succId, mainHost = COMP_MAIN, textOverride }) {
+function buildMainSwitchMsg({ eventId, proj, seat, from, target, handoffId, succId, mainHost = COMP_MAIN, textOverride }) {
   return buildMessage({
     typ: 'MAIN_SWITCH',
     eventId,
@@ -211,7 +211,7 @@ function buildMainwechselMsg({ eventId, proj, seat, from, target, handoffId, suc
     target,
     roleId: seat.roleId,
     name: proj.name,
-    text: textOverride ?? mainwechselText({ projectName: proj.name, handoffId, successorId: succId, mainHost }),
+    text: textOverride ?? mainSwitchText({ projectName: proj.name, handoffId, successorId: succId, mainHost }),
   }).body;
 }
 
@@ -347,7 +347,7 @@ test('main handoff S8a: MAIN_SWITCH redirects both open QUESTIONs (incl. one wit
       },
     };
 
-    const mwBody = buildMainwechselMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
+    const mwBody = buildMainSwitchMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
     const rZ1 = await deliverText(ws.childHome, ws.workDir, childId, mwBody, { routes: z1Routes, clock, uuidStart: 400 });
     assert.equal(rZ1.code, EXIT.OK, `MAIN_SWITCH must succeed, got ${rZ1.code}: out=${JSON.stringify(rZ1.out)} err=${JSON.stringify(rZ1.err)}`);
 
@@ -440,7 +440,7 @@ test('main handoff S8b: process end after 1st outbox redirect -> old membership 
     assert.equal(await runCli(['question', 'Crash Q2'], eQ2.deps), EXIT.PENDING);
     const q2Id = headerOf(eQ2.posts()[0].body.text).eventId;
 
-    const mwBody = buildMainwechselMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
+    const mwBody = buildMainSwitchMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
     const mwFile = path.join(ws.workDir, 's8b-mw1.txt');
     await fsp.writeFile(mwFile, mwBody, 'utf8');
 
@@ -497,7 +497,7 @@ test('main handoff S8b: process end after 1st outbox redirect -> old membership 
     assert.equal(await runCli(['question', 'Post-session crash Q2'], eQ2.deps), EXIT.PENDING);
     const q2Id = headerOf(eQ2.posts()[0].body.text).eventId;
 
-    const mwBody = buildMainwechselMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
+    const mwBody = buildMainSwitchMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
     const mwFile = path.join(ws.workDir, 's8b-mw2.txt');
     await fsp.writeFile(mwFile, mwBody, 'utf8');
 
@@ -522,8 +522,8 @@ test('main handoff S8b: process end after 1st outbox redirect -> old membership 
   });
 });
 
-test('main handoff S8c: MAIN_SWITCH duplicates (before & under lock) re-run Z2 and send stored ACK to S; repeat with new eventId + same handoffId from M1 -> ACK to S (M17); other handoffId / wrong neu / invalid fields -> NACK UNASSIGNED', { timeout: CASE_MS }, async () => {
-  // 1) Duplicate before lock + repeat with new eventId (same handoffId, M17) + wrong handoffId/neu
+test('main handoff S8c: MAIN_SWITCH duplicates (before & under lock) re-run Z2 and send stored ACK to S; repeat with new eventId + same handoffId from M1 -> ACK to S (M17); other handoffId / wrong newMain / invalid fields -> NACK UNASSIGNED', { timeout: CASE_MS }, async () => {
+  // 1) Duplicate before lock + repeat with new eventId (same handoffId, M17) + wrong handoffId/newMain
   await withTempWorkspace(async (ws) => {
     const clock = { t: T0 };
     const handoffId = uid(821);
@@ -531,7 +531,7 @@ test('main handoff S8c: MAIN_SWITCH duplicates (before & under lock) re-run Z2 a
     const ctx = await setupChildMembership(ws, { clock });
     const { routes, childStateDir, proj, seat, mainId, succId, childId } = ctx;
 
-    const mwBody1 = buildMainwechselMsg({ eventId: mwEv1, proj, seat, from: mainId, target: childId, handoffId, succId });
+    const mwBody1 = buildMainSwitchMsg({ eventId: mwEv1, proj, seat, from: mainId, target: childId, handoffId, succId });
     assert.equal((await deliverText(ws.childHome, ws.workDir, childId, mwBody1, { routes, clock, uuidStart: 400 })).code, EXIT.OK);
 
     // Plant an un-redirected open QUESTION targeting M1 -> duplicate BEFORE lock must re-run Z2 and send stored ACK to S (not M1)
@@ -559,7 +559,7 @@ test('main handoff S8c: MAIN_SWITCH duplicates (before & under lock) re-run Z2 a
     // Repeat from M1 with NEW eventId and SAME handoffId when K already names S -> ACK to S, no change (M17)
     const memBefore = (await readJson(path.join(childStateDir, 'sessions', `${childId}.json`))).membership;
     const mwEv2 = uid(824);
-    const mwBody2 = buildMainwechselMsg({ eventId: mwEv2, proj, seat, from: mainId, target: childId, handoffId, succId });
+    const mwBody2 = buildMainSwitchMsg({ eventId: mwEv2, proj, seat, from: mainId, target: childId, handoffId, succId });
     const rSameH = await deliverText(ws.childHome, ws.workDir, childId, mwBody2, { routes, clock, uuidStart: 420 });
     assert.equal(rSameH.code, EXIT.OK, `repeat with same handoffId from predecessor must succeed (M17): ${JSON.stringify(rSameH.err)}`);
     const ackSameH = rSameH.posts().find((p) => p.path === msgsPath(succId) && headerOf(p.body.text)?.kind === 'reply' && extractReply(p.body.text).hdr.ref === mwEv2);
@@ -567,16 +567,16 @@ test('main handoff S8c: MAIN_SWITCH duplicates (before & under lock) re-run Z2 a
     assert.deepEqual((await readJson(path.join(childStateDir, 'sessions', `${childId}.json`))).membership, memBefore);
 
     // Repeat from M1 with DIFFERENT handoffId -> NACK UNASSIGNED
-    const mwOtherH = buildMainwechselMsg({ eventId: uid(825), proj, seat, from: mainId, target: childId, handoffId: uid(899), succId });
+    const mwOtherH = buildMainSwitchMsg({ eventId: uid(825), proj, seat, from: mainId, target: childId, handoffId: uid(899), succId });
     const rOtherH = await deliverText(ws.childHome, ws.workDir, childId, mwOtherH, { routes, clock, uuidStart: 430 });
     assert.equal(rOtherH.code, EXIT.FAIL);
     assert.equal(extractReply(rOtherH.posts().find((p) => p.path === msgsPath(mainId)).body.text).body, 'reason=UNASSIGNED');
 
-    // Repeat from M1 with neu !== current main -> NACK UNASSIGNED
-    const mwWrongNeu = buildMainwechselMsg({ eventId: uid(826), proj, seat, from: mainId, target: childId, handoffId, succId: uid(898) });
-    const rWrongNeu = await deliverText(ws.childHome, ws.workDir, childId, mwWrongNeu, { routes, clock, uuidStart: 440 });
-    assert.equal(rWrongNeu.code, EXIT.FAIL);
-    assert.equal(extractReply(rWrongNeu.posts().find((p) => p.path === msgsPath(mainId)).body.text).body, 'reason=UNASSIGNED');
+    // Repeat from M1 with newMain !== current main -> NACK UNASSIGNED
+    const mwWrongNewMain = buildMainSwitchMsg({ eventId: uid(826), proj, seat, from: mainId, target: childId, handoffId, succId: uid(898) });
+    const rWrongNewMain = await deliverText(ws.childHome, ws.workDir, childId, mwWrongNewMain, { routes, clock, uuidStart: 440 });
+    assert.equal(rWrongNewMain.code, EXIT.FAIL);
+    assert.equal(extractReply(rWrongNewMain.posts().find((p) => p.path === msgsPath(mainId)).body.text).body, 'reason=UNASSIGNED');
   });
 
   // 2) Duplicate UNDER lock (receive.mjs:314-317) -> stored ACK goes to S, not M1
@@ -587,7 +587,7 @@ test('main handoff S8c: MAIN_SWITCH duplicates (before & under lock) re-run Z2 a
       const mwEvId = uid(828);
       const ctx = await setupChildMembership(ws, { clock });
       const { routes, childStateDir, proj, seat, mainId, succId, childId } = ctx;
-      const mwBody = buildMainwechselMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
+      const mwBody = buildMainSwitchMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
 
       const locksPath = path.join(childStateDir, 'locks');
       let fired = false;
@@ -621,12 +621,12 @@ test('main handoff S8c: MAIN_SWITCH duplicates (before & under lock) re-run Z2 a
     const memBefore = (await readJson(path.join(childStateDir, 'sessions', `${childId}.json`))).membership;
 
     const badCases = [
-      ['wrong sender', childId, uid(881), buildMainwechselMsg({ eventId: uid(831), proj, seat, from: uid(881), target: childId, handoffId, succId })],
-      ['wrong project', childId, mainId, buildMainwechselMsg({ eventId: uid(832), proj: { ...proj, projectId: uid(882) }, seat, from: mainId, target: childId, handoffId, succId })],
-      ['wrong role', childId, mainId, buildMainwechselMsg({ eventId: uid(833), proj, seat: { ...seat, roleId: uid(883) }, from: mainId, target: childId, handoffId, succId })],
-      ['no membership', freeId, mainId, buildMainwechselMsg({ eventId: uid(834), proj, seat, from: mainId, target: freeId, handoffId, succId })],
-      ['second text line missing', childId, mainId, buildMainwechselMsg({ eventId: uid(835), proj, seat, from: mainId, target: childId, handoffId, succId, textOverride: `project=${proj.name}\n\nNo mainSwitch line here` })],
-      ['neu equals sender', childId, mainId, buildMainwechselMsg({ eventId: uid(836), proj, seat, from: mainId, target: childId, handoffId, succId: mainId })],
+      ['wrong sender', childId, uid(881), buildMainSwitchMsg({ eventId: uid(831), proj, seat, from: uid(881), target: childId, handoffId, succId })],
+      ['wrong project', childId, mainId, buildMainSwitchMsg({ eventId: uid(832), proj: { ...proj, projectId: uid(882) }, seat, from: mainId, target: childId, handoffId, succId })],
+      ['wrong role', childId, mainId, buildMainSwitchMsg({ eventId: uid(833), proj, seat: { ...seat, roleId: uid(883) }, from: mainId, target: childId, handoffId, succId })],
+      ['no membership', freeId, mainId, buildMainSwitchMsg({ eventId: uid(834), proj, seat, from: mainId, target: freeId, handoffId, succId })],
+      ['second text line missing', childId, mainId, buildMainSwitchMsg({ eventId: uid(835), proj, seat, from: mainId, target: childId, handoffId, succId, textOverride: `project=${proj.name}\n\nNo mainSwitch line here` })],
+      ['newMain equals sender', childId, mainId, buildMainSwitchMsg({ eventId: uid(836), proj, seat, from: mainId, target: childId, handoffId, succId: mainId })],
     ];
 
     for (let i = 0; i < badCases.length; i += 1) {
@@ -685,7 +685,7 @@ test('main handoff S8d: K0 in shared home redirects only its own QUESTIONs; afte
     const rawM1Before = await fsp.readFile(m1File);
     const rawOtherBefore = await fsp.readFile(otherQFile);
 
-    const mwBody = buildMainwechselMsg({ eventId: mwEvId, proj, seat, from: mainId, target: k0Id, handoffId, succId });
+    const mwBody = buildMainSwitchMsg({ eventId: mwEvId, proj, seat, from: mainId, target: k0Id, handoffId, succId });
     const rK0 = await deliverText(ws.mainHome, ws.workDir, k0Id, mwBody, { routes, clock, uuidStart: 520 });
     assert.equal(rK0.code, EXIT.OK, JSON.stringify(rK0.err));
 
@@ -733,7 +733,7 @@ test('main handoff S8d: K0 in shared home redirects only its own QUESTIONs; afte
     });
 
     // Switch K to S via Z1
-    const mwBody = buildMainwechselMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
+    const mwBody = buildMainSwitchMsg({ eventId: mwEvId, proj, seat, from: mainId, target: childId, handoffId, succId });
     assert.equal((await deliverText(ws.childHome, ws.workDir, childId, mwBody, { routes, clock, uuidStart: 540 })).code, EXIT.OK);
 
     // WORK from M1 -> accepted by K (Z3), ACK goes to M1, M1 processes via W2
@@ -811,14 +811,14 @@ test('main handoff S8e: stale MAIN_SWITCH ledger duplicate after a second switch
     };
 
     // Switch 1: M1 -> S1 (E1, H1)
-    const mwBody1 = buildMainwechselMsg({ eventId: e1, proj, seat, from: mainId, target: childId, handoffId: h1, succId: succ1Id });
+    const mwBody1 = buildMainSwitchMsg({ eventId: e1, proj, seat, from: mainId, target: childId, handoffId: h1, succId: succ1Id });
     const r1 = await deliverText(ws.childHome, ws.workDir, childId, mwBody1, { routes, clock, uuidStart: 600 });
     assert.equal(r1.code, EXIT.OK, `E1 must succeed: ${JSON.stringify(r1.err)}`);
     assert.equal(r1.posts().some((p) => p.path === msgsPath(succ1Id) && headerOf(p.body.text)?.kind === 'reply' && extractReply(p.body.text).hdr.typ === 'ACK'), true);
 
     // Switch 2: S1 -> S2 (E2, H2)
     clock.t += MIN;
-    const mwBody2 = buildMainwechselMsg({ eventId: e2, proj, seat, from: succ1Id, target: childId, handoffId: h2, succId: succ2Id });
+    const mwBody2 = buildMainSwitchMsg({ eventId: e2, proj, seat, from: succ1Id, target: childId, handoffId: h2, succId: succ2Id });
     const r2 = await deliverText(ws.childHome, ws.workDir, childId, mwBody2, { routes, clock, uuidStart: 610 });
     assert.equal(r2.code, EXIT.OK, `E2 must succeed: ${JSON.stringify(r2.err)}`);
     assert.equal(r2.posts().some((p) => p.path === msgsPath(succ2Id) && headerOf(p.body.text)?.kind === 'reply' && extractReply(p.body.text).hdr.typ === 'ACK'), true);
@@ -894,8 +894,8 @@ test('main handoff S8e: stale MAIN_SWITCH ledger duplicate after a second switch
         [`GET ${msgsPath(succ2Id)}`]: { status: 200, json: { messages: [] } },
       };
 
-      const mwBody1 = buildMainwechselMsg({ eventId: e1, proj, seat, from: mainId, target: childId, handoffId: h1, succId: succ1Id });
-      const mwBody2 = buildMainwechselMsg({ eventId: e2, proj, seat, from: succ1Id, target: childId, handoffId: h2, succId: succ2Id });
+      const mwBody1 = buildMainSwitchMsg({ eventId: e1, proj, seat, from: mainId, target: childId, handoffId: h1, succId: succ1Id });
+      const mwBody2 = buildMainSwitchMsg({ eventId: e2, proj, seat, from: succ1Id, target: childId, handoffId: h2, succId: succ2Id });
 
       const locksPath = path.join(childStateDir, 'locks');
       const sessFile = path.join(childStateDir, 'sessions', `${childId}.json`);
@@ -968,7 +968,7 @@ async function driveConfirmedSeatHandoff(ws, { clock = { t: T0 }, projectName = 
     next_step: 'Finish verification and report back',
   });
 
-  const passcode = await writeAnfrage({ stateDir: mainStateDir, seat: seat.roleId });
+  const passcode = await writeHandoffRequest({ stateDir: mainStateDir, seat: seat.roleId });
   const eStart = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 700 });
   assertStateInTemp(ws.mainHome, ['handoff', 'start', seat.name, '--to', seatSuccId, '--file', recFile, '--passcode', passcode], eStart.deps);
   const startCode = await runCli(['handoff', 'start', seat.name, '--to', seatSuccId, '--file', recFile, '--passcode', passcode], eStart.deps);
@@ -1064,7 +1064,7 @@ test('main handoff confirmed seat: MAIN_SWITCH takes over in one session write, 
     assert.equal(sessBefore.handoff?.phase, 'CONFIRMED');
     assert.equal(sessBefore.handoff?.kind, undefined);
 
-    const mwBody = buildMainwechselMsg({
+    const mwBody = buildMainSwitchMsg({
       eventId: mwEvId, proj, seat, from: mainId, target: seatSuccId,
       handoffId: switchId, succId: newMainId, mainHost: COMP_NEW_MAIN,
     });
@@ -1151,7 +1151,7 @@ test('main handoff confirmed seat: open QUESTION is redirected before the sessio
 
     const proj = { projectId, name: projName };
     const seat = { roleId };
-    const mwBody1 = buildMainwechselMsg({
+    const mwBody1 = buildMainSwitchMsg({
       eventId: mwEv1, proj, seat, from: mainId, target: seatSuccId,
       handoffId: switchId, succId: newMainId, mainHost: COMP_NEW_MAIN,
     });
@@ -1193,7 +1193,7 @@ test('main handoff confirmed seat: open QUESTION is redirected before the sessio
     assert.equal(rDup.posts().filter((p) => headerOf(p.body.text)?.typ === 'QUESTION').length, 0);
 
     // Repeat MAIN_SWITCH (new eventId, same switch id) does not resend the QUESTION
-    const mwBody2 = buildMainwechselMsg({
+    const mwBody2 = buildMainSwitchMsg({
       eventId: mwEv2, proj, seat, from: mainId, target: seatSuccId,
       handoffId: switchId, succId: newMainId, mainHost: COMP_NEW_MAIN,
     });
@@ -1229,7 +1229,7 @@ test('main handoff confirmed seat: repeated MAIN_SWITCH (same eventId and new ev
 
     const proj = { projectId, name: projName };
     const seat = { roleId };
-    const mwBody1 = buildMainwechselMsg({
+    const mwBody1 = buildMainSwitchMsg({
       eventId: mwEv1, proj, seat, from: mainId, target: seatSuccId,
       handoffId: switchId, succId: newMainId, mainHost: COMP_NEW_MAIN,
     });
@@ -1249,7 +1249,7 @@ test('main handoff confirmed seat: repeated MAIN_SWITCH (same eventId and new ev
     assert.deepEqual(await fsp.readFile(sessFile), rawAfterFirst);
 
     // 2) Repeat with new eventId and same switch id -> ACK to new main only, membership unchanged
-    const mwBody2 = buildMainwechselMsg({
+    const mwBody2 = buildMainSwitchMsg({
       eventId: mwEv2, proj, seat, from: mainId, target: seatSuccId,
       handoffId: switchId, succId: newMainId, mainHost: COMP_NEW_MAIN,
     });
@@ -1321,7 +1321,7 @@ test('main handoff confirmed seat: non-eligible handoffs and mismatched MAIN_SWI
       const { sessFile } = await plantSessionHandoff(ws.childHome, seatSuccId, c.handoff);
       const rawBefore = await fsp.readFile(sessFile);
 
-      const body = buildMainwechselMsg({
+      const body = buildMainSwitchMsg({
         eventId: c.msg.eventId, proj: c.msg.proj, seat: c.msg.seat,
         from: c.msg.from, target: seatSuccId, handoffId: switchId, succId: c.msg.succId, mainHost: COMP_NEW_MAIN,
       });
@@ -1356,7 +1356,7 @@ test('main handoff confirmed seat: after takeover, different switch id from old 
 
     const proj = { projectId, name: projName };
     const seat = { roleId };
-    const mwBody = buildMainwechselMsg({
+    const mwBody = buildMainSwitchMsg({
       eventId: uid(984), proj, seat, from: mainId, target: seatSuccId,
       handoffId: switchId1, succId: newMainId, mainHost: COMP_NEW_MAIN,
     });
@@ -1366,7 +1366,7 @@ test('main handoff confirmed seat: after takeover, different switch id from old 
     const rawAfterTakeover = await fsp.readFile(sessFile);
 
     // 1) Different switch id from old main -> NACK UNASSIGNED, session unchanged
-    const diffSwitchBody = buildMainwechselMsg({
+    const diffSwitchBody = buildMainSwitchMsg({
       eventId: uid(985), proj, seat, from: mainId, target: seatSuccId,
       handoffId: switchId2, succId: newMainId, mainHost: COMP_NEW_MAIN,
     });
@@ -1378,7 +1378,7 @@ test('main handoff confirmed seat: after takeover, different switch id from old 
     assert.deepEqual(await fsp.readFile(sessFile), rawAfterTakeover);
 
     // 2) Switch back to old main from new main -> NACK UNASSIGNED, session unchanged
-    const backBody = buildMainwechselMsg({
+    const backBody = buildMainSwitchMsg({
       eventId: uid(986), proj, seat, from: newMainId, target: seatSuccId,
       handoffId: switchId3, succId: mainId, mainHost: COMP_MAIN,
     });
@@ -1489,7 +1489,7 @@ test('main handoff confirmed seat: crash after HANDOFF_OK settle and before sess
       state: 'OPEN', endState: null, log: [],
     });
 
-    const mwBody = buildMainwechselMsg({
+    const mwBody = buildMainSwitchMsg({
       eventId: mwEvId, proj: { projectId, name: projName }, seat: { roleId },
       from: mainId, target: seatSuccId, handoffId: switchId, succId: newMainId, mainHost: COMP_NEW_MAIN,
     });
@@ -1554,7 +1554,7 @@ test('main handoff confirmed seat: late ACK and late NACK UNASSIGNED from old ma
       const ctx = await driveConfirmedSeatHandoff(ws, { clock, projectName: 'SettledLateReplyProj' });
       const { routes, seatSuccHome, seatSuccStateDir, proj, seat, mainId, newMainId, seatSuccId, okEventId } = ctx;
 
-      const mwBody = buildMainwechselMsg({
+      const mwBody = buildMainSwitchMsg({
         eventId: mwEvId, proj, seat, from: mainId, target: seatSuccId,
         handoffId: switchId, succId: newMainId, mainHost: COMP_NEW_MAIN,
       });
@@ -1646,7 +1646,7 @@ test('main handoff confirmed seat: takeover settles open handoff.ok events, leav
     const rawOtherBefore = await fsp.readFile(otherOkFile);
     const rawFreeBefore = await fsp.readFile(freeMsgFile);
 
-    const mwBody = buildMainwechselMsg({
+    const mwBody = buildMainSwitchMsg({
       eventId: mwEvId, proj: { projectId, name: projName }, seat: { roleId },
       from: mainId, target: seatSuccId, handoffId: switchId, succId: newMainId, mainHost: COMP_NEW_MAIN,
     });

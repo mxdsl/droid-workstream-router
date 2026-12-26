@@ -6,7 +6,7 @@ import { DEADLINE_MS, buildMessage } from '../../workstream-router/bin/delivery.
 import { HANDOFF_DATA_MAX_BYTES } from '../../workstream-router/bin/receive.mjs';
 import { isInsideDir } from '../../test-helpers/state-paths.mjs';
 
-const ASSIGN_BIS_MS = 50 * 60 * 1000;
+const ASSIGN_UNTIL_MS = 50 * 60 * 1000;
 const OPEN_STATES = new Set(['STARTING', 'UNCLEAR', 'MODEL', 'OFFER', 'RECORD']);
 const GRAPHEME_SEG = new Intl.Segmenter('en', { granularity: 'grapheme' });
 
@@ -135,11 +135,11 @@ function makeEvent({
   };
 }
 
-export function mainMarker(mainRoleId, nr) {
-  return `[wsr:${String(mainRoleId).slice(0, 8).toLowerCase()}/m${nr}]`;
+export function mainMarker(mainRoleId, seq) {
+  return `[wsr:${String(mainRoleId).slice(0, 8).toLowerCase()}/m${seq}]`;
 }
 
-export function mainwechselText({ projectName, handoffId, successorId, mainHost }) {
+export function mainSwitchText({ projectName, handoffId, successorId, mainHost }) {
   return [
     `project=${projectName}`,
     `main_switch=${handoffId} new_main=${successorId} mainHost=${mainHost}`,
@@ -192,7 +192,7 @@ export async function openMainByHand({
   const proj = JSON.parse(await fsp.readFile(projFile, 'utf8'));
   const atIso = toIso(at);
   const atMs = Date.parse(atIso);
-  const nr = (proj.main.handoffSeq ?? 0) + 1;
+  const seq = (proj.main.handoffSeq ?? 0) + 1;
   const resolvedModel = model ?? proj.main?.models?.orchestrator ?? 'model-orch';
   const d1 = { ...DEFAULT_MAIN_RECORD };
   for (const [k, v] of Object.entries(recordOverrides)) {
@@ -202,7 +202,7 @@ export async function openMainByHand({
 
   const entry = {
     handoffId,
-    seq: nr,
+    seq,
     kind: 'main',
     roleId: proj.main.roleId,
     from: proj.main.sessionId,
@@ -226,9 +226,9 @@ export async function openMainByHand({
   const mainEvents = [...(proj.mainEvents ?? [])];
 
   if (state === 'OFFER' || state === 'RECORD') {
-    const bis = new Date(atMs + ASSIGN_BIS_MS).toISOString();
-    const fullRec = makeMainRecordPayload(d1, proj, handoffId, nr, successorId);
-    entry.until = bis;
+    const until = new Date(atMs + ASSIGN_UNTIL_MS).toISOString();
+    const fullRec = makeMainRecordPayload(d1, proj, handoffId, seq, successorId);
+    entry.until = until;
     entry.record = fullRec;
     entry.switchedAt = null;
 
@@ -243,7 +243,7 @@ export async function openMainByHand({
       targetName: 'main',
       roleId: proj.main.roleId,
       senderName: sender,
-      text: `project=${sender} mainHost=${proj.stateHost} until=${bis} handoff=${handoffId} seq=${nr}`,
+      text: `project=${sender} mainHost=${proj.stateHost} until=${until} handoff=${handoffId} seq=${seq}`,
       createdAt: atIso,
       handoffId,
       attempted: true,
@@ -261,7 +261,7 @@ export async function openMainByHand({
         targetName: 'main',
         roleId: proj.main.roleId,
         senderName: sender,
-        text: `handoff=${handoffId} seq=${nr}\n\n${JSON.stringify(fullRec)}`,
+        text: `handoff=${handoffId} seq=${seq}\n\n${JSON.stringify(fullRec)}`,
         createdAt: atIso,
         handoffId,
         attempted: true,
@@ -272,13 +272,13 @@ export async function openMainByHand({
 
   const nextProj = {
     ...proj,
-    main: { ...proj.main, handoffSeq: nr },
+    main: { ...proj.main, handoffSeq: seq },
     handoffs: [...(proj.handoffs ?? []), entry],
     ...(state === 'OFFER' || state === 'RECORD' || proj.mainEvents ? { mainEvents } : {}),
   };
 
   await fsp.writeFile(projFile, `${JSON.stringify(nextProj, null, 2)}\n`, 'utf8');
-  return { handoff: entry, handoffId, nr, offerEventId, dataEventId, projFile };
+  return { handoff: entry, handoffId, seq, offerEventId, dataEventId, projFile };
 }
 
 export async function switchByHand({
@@ -287,8 +287,7 @@ export async function switchByHand({
   successorId,
   handoffId = randomUUID(),
   at,
-  stand = 'OPEN',
-  status = stand,
+  status = 'OPEN',
   model,
 } = {}) {
   if (!successorId) throw new Error('switchByHand: successorId is required');
@@ -322,13 +321,13 @@ export async function switchByHand({
       switchedAt: atIso,
     };
   } else {
-    const nr = (proj.main.handoffSeq ?? 0) + 1;
-    nextMain.handoffSeq = nr;
-    const bis = new Date(atMs + ASSIGN_BIS_MS).toISOString();
+    const seq = (proj.main.handoffSeq ?? 0) + 1;
+    nextMain.handoffSeq = seq;
+    const until = new Date(atMs + ASSIGN_UNTIL_MS).toISOString();
     const d1 = { ...DEFAULT_MAIN_RECORD };
     handoffs.push({
       handoffId,
-      seq: nr,
+      seq,
       kind: 'main',
       roleId: proj.main.roleId,
       from: oldMain,
@@ -340,8 +339,8 @@ export async function switchByHand({
       attempt: 1,
       model: model ?? proj.main?.models?.orchestrator ?? 'model-orch',
       d1,
-      until: bis,
-      record: makeMainRecordPayload(d1, proj, handoffId, nr, successorId),
+      until,
+      record: makeMainRecordPayload(d1, proj, handoffId, seq, successorId),
       beforeStart: [],
       openAtStart: [],
       state: 'SWITCHED',
@@ -351,13 +350,13 @@ export async function switchByHand({
     });
   }
 
-  const mainwechselEventIds = [];
-  const mainwechselByRole = {};
+  const mainSwitchEventIds = [];
+  const mainSwitchByRole = {};
   const nextSlots = (proj.slots ?? []).map((seat) => {
     if (seat.state !== 'ACTIVE') return seat;
     const evId = randomUUID();
-    mainwechselEventIds.push(evId);
-    mainwechselByRole[seat.roleId] = evId;
+    mainSwitchEventIds.push(evId);
+    mainSwitchByRole[seat.roleId] = evId;
     const mwEv = makeEvent({
       eventId: evId,
       typ: 'MAIN_SWITCH',
@@ -367,7 +366,7 @@ export async function switchByHand({
       targetName: seat.name,
       roleId: seat.roleId,
       senderName: sender,
-      text: mainwechselText({
+      text: mainSwitchText({
         projectName: sender,
         handoffId,
         successorId,
@@ -418,5 +417,5 @@ export async function switchByHand({
   };
 
   await fsp.writeFile(projFile, `${JSON.stringify(nextProj, null, 2)}\n`, 'utf8');
-  return { mainwechselEventIds, mainwechselByRole, takeoverEventId };
+  return { mainSwitchEventIds, mainSwitchByRole, takeoverEventId };
 }
