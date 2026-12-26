@@ -1618,3 +1618,102 @@ test('handoff S14c: after bis + 10 min in OFFER and RECORD reservation expires (
     assert.match(eUn.err.join('\n'), /^ACTIVE:/m);
   });
 });
+
+test('handoff offer limit: HANDOFF until at exactly 2h is accepted, 2h+1ms is refused like expired with no reservation, ASSIGN with far until still accepted', { timeout: CASE_MS }, async () => {
+  const MAX_HANDOFF_UNTIL_MS = 2 * 60 * MIN;
+
+  // 1) HANDOFF at exactly now + 2h -> accepted and reserved
+  await withTempWorkspace(async (ws) => {
+    const mainId = uid(1), succId = uid(3), projId = uid(20), roleId = uid(21), hId = uid(22);
+    const routes = makeSessionRoutes([
+      { id: mainId, title: 'Main', computerId: COMP_MAIN },
+      { id: succId, title: 'Succ', computerId: COMP_SUCC },
+    ]);
+    const exactUntil = new Date(T0 + MAX_HANDOFF_UNTIL_MS).toISOString();
+    const msg = buildMessage({
+      typ: 'HANDOFF', eventId: uid(901), projectId: projId, from: mainId, target: succId, roleId, name: 'Main',
+      text: `project=Main mainHost=${COMP_MAIN} until=${exactUntil} handoff=${hId} seq=1`,
+    }).body;
+    const r = await deliverText(ws.succHome, ws.workDir, succId, msg, { routes });
+    assert.equal(r.code, EXIT.OK, `exact 2h HANDOFF must be accepted: ${JSON.stringify(r.err)}`);
+    const ack = extractBodyText(r.posts().find((p) => p.path === msgsPath(mainId)).body.text);
+    assert.equal(ack.hdr.typ, 'ACK');
+    const sess = await readJson(sessFilePath(ws.succHome, succId));
+    assert.equal(sess.handoff?.phase, 'OFFER');
+    assert.equal(sess.handoff?.until, exactUntil);
+  });
+
+  // 2) HANDOFF at now + 2h + 1ms -> NACK UNASSIGNED like expired, no session file / reservation
+  await withTempWorkspace(async (ws) => {
+    const mainId = uid(1), succId = uid(3), projId = uid(20), roleId = uid(21), hId = uid(22);
+    const routes = makeSessionRoutes([
+      { id: mainId, title: 'Main', computerId: COMP_MAIN },
+      { id: succId, title: 'Succ', computerId: COMP_SUCC },
+    ]);
+    const tooFarUntil = new Date(T0 + MAX_HANDOFF_UNTIL_MS + 1).toISOString();
+    const msg = buildMessage({
+      typ: 'HANDOFF', eventId: uid(902), projectId: projId, from: mainId, target: succId, roleId, name: 'Main',
+      text: `project=Main mainHost=${COMP_MAIN} until=${tooFarUntil} handoff=${hId} seq=1`,
+    }).body;
+    const r = await deliverText(ws.succHome, ws.workDir, succId, msg, { routes });
+    assert.equal(r.code, EXIT.FAIL, '2h+1ms HANDOFF must exit 1');
+    const nack = extractBodyText(r.posts().find((p) => p.path === msgsPath(mainId)).body.text);
+    assert.equal(nack.hdr.typ, 'NACK');
+    assert.equal(nack.text.trim(), 'reason=UNASSIGNED');
+    assert.equal(fs.existsSync(sessFilePath(ws.succHome, succId)), false, '2h+1ms HANDOFF must leave no reservation');
+  });
+
+  // 3) ASSIGN with a far until (1 year ahead) stays accepted as before
+  await withTempWorkspace(async (ws) => {
+    const mainId = uid(1), childId = uid(3), projId = uid(20), roleId = uid(21);
+    const routes = makeSessionRoutes([
+      { id: mainId, title: 'Main', computerId: COMP_MAIN },
+      { id: childId, title: 'Child', computerId: COMP_SUCC },
+    ]);
+    const farUntil = new Date(T0 + 365 * 24 * 60 * MIN).toISOString();
+    const msg = buildMessage({
+      typ: 'ASSIGN', eventId: uid(903), projectId: projId, from: mainId, target: childId, roleId, name: 'Main',
+      text: `project=Main mainHost=${COMP_MAIN} until=${farUntil}`,
+    }).body;
+    const r = await deliverText(ws.succHome, ws.workDir, childId, msg, { routes });
+    assert.equal(r.code, EXIT.OK, `far-future ASSIGN must remain accepted: ${JSON.stringify(r.err)}`);
+    const sess = await readJson(sessFilePath(ws.succHome, childId));
+    assert.equal(sess.membership?.projectId, projId);
+  });
+
+  // 4) Already stored HANDOFF offer with until > now + 2h stays live
+  await withTempWorkspace(async (ws) => {
+    const mainId = uid(1), succId = uid(3), projId = uid(20), roleId = uid(21), hId = uid(22);
+    const routes = makeSessionRoutes([
+      { id: mainId, title: 'Main', computerId: COMP_MAIN },
+      { id: succId, title: 'Succ', computerId: COMP_SUCC },
+    ]);
+    const stateDir = path.join(ws.succHome, STATE_DIR_NAME);
+    const sf = sessFilePath(ws.succHome, succId);
+    await fsp.mkdir(path.dirname(sf), { recursive: true });
+    await fsp.writeFile(path.join(stateDir, 'format.json'), JSON.stringify({
+      formatVersion: FORMAT_VERSION, stateDirId: uid(999),
+    }), 'utf8');
+    await fsp.writeFile(sf, JSON.stringify({
+      formatVersion: FORMAT_VERSION,
+      membership: null,
+      handoff: {
+        handoffId: hId, seq: 1, projectId: projId, roleId,
+        mainSessionId: mainId, mainHost: COMP_MAIN, projectName: 'StoredProj',
+        until: new Date(T0 + 10 * 60 * MIN).toISOString(),
+        phase: 'OFFER', record: null, ok: [],
+      },
+      ledger: {},
+    }), 'utf8');
+
+    const otherAssign = buildMessage({
+      typ: 'ASSIGN', eventId: uid(904), projectId: uid(30), from: mainId, target: succId, roleId: uid(31), name: 'Other',
+      text: `project=Other mainHost=${COMP_MAIN} until=${new Date(T0 + 50 * MIN).toISOString()}`,
+    }).body;
+    const r = await deliverText(ws.succHome, ws.workDir, succId, otherAssign, { routes });
+    assert.equal(r.code, EXIT.FAIL);
+    const nack = extractBodyText(r.posts().find((p) => p.path === msgsPath(mainId)).body.text);
+    assert.equal(nack.hdr.typ, 'NACK');
+    assert.match(nack.text.trim(), /^reason=OCCUPIED(?:\s+project=StoredProj)?$/);
+  });
+});

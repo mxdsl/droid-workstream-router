@@ -13,6 +13,7 @@ export const HANDOFF_REF_RE = /^handoff=(\S+)\s+seq=([1-9]\d*)$/;
 const MAIN_SWITCH_LINE_RE = /^main_switch=(\S+)\s+new_main=(\S+)\s+mainHost=(\S+)\s*$/;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const MEMBER_TYPES = new Set(['WORK', 'RELEASE', 'ANSWER']);
+const MAX_HANDOFF_UNTIL_MS = 2 * 60 * 60 * 1000;
 export const HANDOFF_DATA_MAX_BYTES = 48000;
 export const D1_KEYS = ['task', 'status', 'work_state_ref', 'evidence_ref', 'next_step'];
 export const MAIN_EXTRA_KEYS = ['project_rules', 'user_questions', 'approvals'];
@@ -194,7 +195,10 @@ function evaluateMessage(msg, session, activeProject, now, ownId, targetProj = n
     const isH = msg.typ === 'HANDOFF', info = parseAssignLine(msg.text, isH);
     const badIds = isH ? (!UUID_RE.test(msg.projectId) || !UUID_RE.test(msg.from) || !UUID_RE.test(msg.roleId))
       : [msg.projectId, msg.from, msg.roleId].includes('-');
-    if (!info || !(now.getTime() < info.untilMs) || badIds) return { action: 'nack', reason: 'UNASSIGNED' };
+    const nowMs = now.getTime();
+    if (!info || !(nowMs < info.untilMs) || (isH && info.untilMs > nowMs + MAX_HANDOFF_UNTIL_MS) || badIds) {
+      return { action: 'nack', reason: 'UNASSIGNED' };
+    }
     const busy = busyNack(session, activeProject, liveU, isH ? msg : null);
     if (busy) return busy;
     if (!isH) {
