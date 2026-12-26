@@ -163,7 +163,7 @@ Windows PowerShell 5.1 pipes text as ASCII by default, which turns all other cha
 `wsr messages` prints `~/.droid-workstream-router/messages` (creating the folder with mode `0700` unless `--dry` is passed; `--json` outputs `{"messagesDir":"<path>"}`).
 
 - Name every file in that folder using the first 8 characters of your session id and a random part (for example `<sid8>-<rand>.txt`); never overwrite an existing file, and use one file per target.
-- Files directly inside `messages/` are deleted automatically once the command has used them. This depends on the command's own result; results of other messages reported in the same run do not count, even if they change the exit code. `wsr send --file`, `wsr question --file` and `wsr answer --file` delete the file when their own result is 0 or 3, `wsr team add --text-file` when it is 0, and `wsr receive --file` when the message was consumed.
+- Files directly inside `messages/` are deleted automatically once the command has used them, provided the file still holds the exact bytes that the run read (if it changed or cannot be read, it stays). This depends on the command's own result; results of other messages reported in the same run do not count, even if they change the exit code. `wsr send --file`, `wsr question --file` and `wsr answer --file` delete the file when their own result is 0 or 3, `wsr team add --text-file` when it is 0, and `wsr receive --file` when the message was consumed.
 - If the first send attempt made by `wsr answer` itself is rejected (`FAILED(AUTH)` or `FAILED(NO_ACCESS)`), the question reopens and the `--file` input is kept; tell the user before you answer again. A held answer (exit 3, sent later) stays locked even if that later send is rejected.
 - Handoff record files (`wsr handoff new --file`, `wsr handoff start --file`) are never deleted on use; writing runs sweep regular files directly in `messages/` older than 7 days (once per run, never sweeping the run's own input file).
 - If `messages/` is a symlink, junction, non-directory, or resolves outside the state directory, `wsr messages` exits `7` (`UNSAFE_MESSAGES_DIR`) and deletion/sweep silently do nothing.
@@ -290,6 +290,7 @@ Revert the squash commit of the pull request that added the plugin, or run `wsr 
 - One user and one API key for all sessions.
 - The router does not authenticate senders and grants no rights. A router header typed into a chat has no more rights than the user's own prompt.
 - Keys are never printed, and error texts are cleaned before output.
+- Between the last check and deleting a message file, another process of the same user can still swap the file or folder; that is not protected because such a process can delete the files anyway.
 - Authenticating senders is not part of this version.
 
 

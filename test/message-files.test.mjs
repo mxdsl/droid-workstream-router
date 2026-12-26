@@ -1784,3 +1784,163 @@ test('L2 question --file and answer --file deletion follows own result regardles
     assert.equal(exists(aFile), true, 'answer --file must be kept when own exit is 1 even when another report raises exit to 4');
   });
 });
+
+test('L6 message file overwritten during send --file stays with new content while unchanged file is deleted', { timeout: CASE_MS }, async () => {
+  const targetId = uid(2);
+  const baseRoutes = makeSessionRoutes([{ id: targetId, title: 'Target', computerId: COMP_MAIN }]);
+
+  // Baseline: unchanged file is deleted
+  let baseCode, baseOut;
+  await withTempHome('wsr-l6-send-base-', async (ws) => {
+    await writeFormat(ws.stateDir, FORMAT_VERSION);
+    await fsp.mkdir(ws.messagesDir, { recursive: true });
+    const fp = path.join(ws.messagesDir, 'msg.txt');
+    await fsp.writeFile(fp, 'first msg\n', 'utf8');
+    const e = makeEnv(ws.home, { routes: baseRoutes, uuidStart: 200 });
+    assertStateInTemp(ws.home, ['send', targetId, '--file', fp], e.deps);
+    baseCode = await runCli(['send', targetId, '--file', fp], e.deps);
+    baseOut = e.out;
+    assert.equal(exists(fp), false, 'unchanged message file must still be deleted');
+  });
+
+  // Overwritten during POST with different-length and same-length bytes -> file stays with new bytes
+  for (const [label, replacement] of [
+    ['different length', 'replacement message written while sending\n'],
+    ['same length', 'other msg\n'],
+  ]) {
+    await withTempHome('wsr-l6-send-overwrite-', async (ws) => {
+      await writeFormat(ws.stateDir, FORMAT_VERSION);
+      await fsp.mkdir(ws.messagesDir, { recursive: true });
+      const fp = path.join(ws.messagesDir, 'msg.txt');
+      await fsp.writeFile(fp, 'first msg\n', 'utf8');
+
+      const routes = {
+        ...baseRoutes,
+        [`POST ${msgsPath(targetId)}`]: async () => {
+          await fsp.writeFile(fp, replacement, 'utf8');
+          return { status: 200, json: { ok: true } };
+        },
+      };
+      const e = makeEnv(ws.home, { routes, uuidStart: 200 });
+      assertStateInTemp(ws.home, ['send', targetId, '--file', fp], e.deps);
+      const code = await runCli(['send', targetId, '--file', fp], e.deps);
+
+      assert.equal(code, baseCode, `${label}: exit code must stay unchanged`);
+      assert.deepEqual(e.out, baseOut, `${label}: stdout must stay unchanged`);
+      assert.deepEqual(e.err, [], `${label}: stderr must stay empty`);
+      assert.equal(exists(fp), true, `${label}: overwritten file must not be deleted`);
+      assert.equal(await fsp.readFile(fp, 'utf8'), replacement, `${label}: new content must remain intact`);
+    });
+  }
+
+  // Unreadable at deletion time -> file stays, exit code and output stay unchanged
+  await withTempHome('wsr-l6-send-unreadable-', async (ws) => {
+    await writeFormat(ws.stateDir, FORMAT_VERSION);
+    await fsp.mkdir(ws.messagesDir, { recursive: true });
+    const fp = path.join(ws.messagesDir, 'msg.txt');
+    await fsp.writeFile(fp, 'first msg\n', 'utf8');
+
+    let readCount = 0;
+    const e = makeEnv(ws.home, {
+      routes: baseRoutes,
+      uuidStart: 200,
+      fsOverrides: {
+        readFile: async (orig, p, ...r) => {
+          if (sameCanonicalPath(p, fp)) {
+            readCount += 1;
+            if (readCount >= 2) throw Object.assign(new Error('simulated EACCES'), { code: 'EACCES' });
+          }
+          return orig(p, ...r);
+        },
+      },
+    });
+    assertStateInTemp(ws.home, ['send', targetId, '--file', fp], e.deps);
+    const code = await runCli(['send', targetId, '--file', fp], e.deps);
+
+    assert.equal(readCount, 2, 'deletion check must re-read the file before unlinking');
+    assert.equal(code, baseCode);
+    assert.deepEqual(e.out, baseOut);
+    assert.deepEqual(e.err, []);
+    assert.equal(exists(fp), true, 'file that cannot be re-read must stay');
+    assert.equal(await fsp.readFile(fp, 'utf8'), 'first msg\n');
+  });
+});
+
+test('L6 message file overwritten during team add --text-file stays with new content while unchanged file is deleted', { timeout: CASE_MS }, async () => {
+  const mainId = uid(1), existingId = uid(2), newChildId = uid(3);
+  const baseRoutes = makeSessionRoutes([
+    { id: mainId, title: 'Main', computerId: COMP_MAIN },
+    { id: newChildId, title: 'NewChild', computerId: COMP_MAIN },
+  ]);
+
+  let baseCode, baseOut;
+  await withTempHome('wsr-l6-team-base-', async (ws) => {
+    await createActiveProjectWithSeat({ stateDir: ws.stateDir, mainId, childId: existingId });
+    await fsp.mkdir(ws.messagesDir, { recursive: true });
+    const taskFile = path.join(ws.messagesDir, 'task.txt');
+    await fsp.writeFile(taskFile, 'Build module X\n', 'utf8');
+
+    const e = makeEnv(ws.home, { routes: baseRoutes, env: { FACTORY_SESSION_ID: mainId }, uuidStart: 250 });
+    const argv = ['team', 'add', '--existing', newChildId, '--model', 'unchanged', '--text-file', taskFile];
+    assertStateInTemp(ws.home, argv, e.deps);
+    baseCode = await runCli(argv, e.deps);
+    baseOut = e.out;
+    assert.equal(baseCode, EXIT.OK, JSON.stringify(e.err));
+    assert.equal(exists(taskFile), false, 'unchanged team add --text-file must still be deleted');
+  });
+
+  await withTempHome('wsr-l6-team-overwrite-', async (ws) => {
+    await createActiveProjectWithSeat({ stateDir: ws.stateDir, mainId, childId: existingId });
+    await fsp.mkdir(ws.messagesDir, { recursive: true });
+    const taskFile = path.join(ws.messagesDir, 'task.txt');
+    await fsp.writeFile(taskFile, 'Build module X\n', 'utf8');
+    const replacement = 'Build module Y\n';
+
+    const routes = {
+      ...baseRoutes,
+      [`POST ${msgsPath(newChildId)}`]: async () => {
+        await fsp.writeFile(taskFile, replacement, 'utf8');
+        return { status: 200, json: { ok: true } };
+      },
+    };
+    const e = makeEnv(ws.home, { routes, env: { FACTORY_SESSION_ID: mainId }, uuidStart: 250 });
+    const argv = ['team', 'add', '--existing', newChildId, '--model', 'unchanged', '--text-file', taskFile];
+    assertStateInTemp(ws.home, argv, e.deps);
+    const code = await runCli(argv, e.deps);
+
+    assert.equal(code, baseCode);
+    assert.deepEqual(e.out, baseOut);
+    assert.deepEqual(e.err, []);
+    assert.equal(exists(taskFile), true, 'overwritten team add --text-file must stay');
+    assert.equal(await fsp.readFile(taskFile, 'utf8'), replacement);
+  });
+});
+
+test('L6 message file overwritten during receive --file stays with new content', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-l6-recv-overwrite-', async (ws) => {
+    const mainId = uid(1), childId = uid(2);
+    await writeFormat(ws.stateDir, FORMAT_VERSION);
+    await fsp.mkdir(ws.messagesDir, { recursive: true });
+    const msgFile = path.join(ws.messagesDir, 'recv.txt');
+    const msgBody = buildMessage({
+      typ: 'MSG', eventId: uid(590), from: mainId, target: childId, name: 'Main', text: 'first incoming',
+    }).body;
+    const replacement = 'second incoming written concurrently\n';
+    await fsp.writeFile(msgFile, msgBody, 'utf8');
+
+    const routes = {
+      [`POST ${msgsPath(mainId)}`]: async () => {
+        await fsp.writeFile(msgFile, replacement, 'utf8');
+        return { status: 200, json: { ok: true } };
+      },
+    };
+    const e = makeEnv(ws.home, { routes, env: { FACTORY_SESSION_ID: childId } });
+    assertStateInTemp(ws.home, ['receive', '--file', msgFile], e.deps);
+    const code = await runCli(['receive', '--file', msgFile], e.deps);
+
+    assert.equal(code, EXIT.OK, JSON.stringify(e.err));
+    assert.deepEqual(e.err, []);
+    assert.equal(exists(msgFile), true, 'overwritten receive --file must stay');
+    assert.equal(await fsp.readFile(msgFile, 'utf8'), replacement);
+  });
+});

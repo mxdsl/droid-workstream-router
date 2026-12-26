@@ -256,15 +256,16 @@ export function stripCheckLine(text, platform) {
 }
 
 async function loadText(opts, d) {
-  let raw;
+  let raw, rawBytes = null;
   if (opts.textKind === 'file') {
     try { raw = await d.fs.readFile(opts.file); } catch { throw new UsageError(`cannot read file: ${opts.file}`); }
+    rawBytes = Buffer.from(raw);
     raw = decodeUtf8File(raw, opts.file, (msg) => new UsageError(msg));
   } else raw = opts.textKind === 'stdin' ? await d.readStdin() : opts.text;
   let text = normalizeText(raw);
   if (opts.checked) text = stripCheckLine(text, d.platform);
   if (!text.trim()) throw new UsageError('message text is empty');
-  return text;
+  return { text, rawBytes };
 }
 
 const jsonEvent = (ev) => ({
@@ -390,10 +391,11 @@ export async function runCli(argv, deps = {}) {
       return EXIT.OK;
     }
     if (inputFile !== null) await assertCurrentFormat(preDir, d);
-    let text = null;
-    if (['send', 'receive', 'question', 'answer'].includes(cmd)) text = await loadText({ ...opts, checked: cmd !== 'receive' && opts.textKind === 'stdin' }, d);
-    else if (cmd === 'team add' && opts['text-file'] !== undefined) {
-      text = await loadText({ textKind: 'file', file: opts['text-file'] }, d);
+    let text = null, inputBytes = null;
+    if (['send', 'receive', 'question', 'answer'].includes(cmd)) {
+      ({ text, rawBytes: inputBytes } = await loadText({ ...opts, checked: cmd !== 'receive' && opts.textKind === 'stdin' }, d));
+    } else if (cmd === 'team add' && opts['text-file'] !== undefined) {
+      ({ text, rawBytes: inputBytes } = await loadText({ textKind: 'file', file: opts['text-file'] }, d));
     }
     const handoffRecord = cmd === 'handoff start' || cmd === 'handoff new'
       ? await validateHandoffFile(opts.file, d, key, { strict: cmd === 'handoff new', main: Boolean(opts.main) }) : null;
@@ -820,7 +822,7 @@ export async function runCli(argv, deps = {}) {
         d.err(errLine(`uninstall: droid plugin uninstall failed (exit ${r.exit})`));
       }
     }
-    if (!opts.dry && consumed && inputFile) await removeMessageFile(inputFile, dir, d);
+    if (!opts.dry && consumed && inputBytes) await removeMessageFile(inputFile, dir, d, inputBytes);
     if (cmdExit === EXIT.OK) await flushModelCache(dir, d);
     if (d.updateCheck && !opts.dry && !opts.json && !updateNoticeShown
       && ((cmd === 'status' && !opts.target) || cmd === 'start')) {

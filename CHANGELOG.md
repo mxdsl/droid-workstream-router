@@ -5,6 +5,10 @@ section to `## v<version>`.
 
 ## Unreleased
 
+- Fixed: a message file is deleted after use only if it still holds what the command read. A file that was overwritten
+  in the meantime stays.
+- Changed: `wsr receive` refuses a `HANDOFF` offer whose `until` is more than two hours ahead.
+
 ## v2.11.0
 
 Changes since v2.10.4:
