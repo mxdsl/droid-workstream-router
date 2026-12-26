@@ -1,6 +1,6 @@
 import { UNSAFE_CHAR_RE } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, outboxEventPath, readJsonOrNull, readOutboxRecord, readProjectRecord,
+  FORMAT_VERSION, StateError, isPlainObject, outboxEventPath, readJsonOrNull, readOutboxRecord, readProjectRecord,
   readSessionRecord, scanProjectRecords, sessionPath, updateJson, withState, writeJsonAtomic,
 } from './state.mjs';
 import { UUID_RE, applyReply, buildMessage, buildReply, exitOf, normalizeText, parseHeader, runAttempt, scanOutbox } from './delivery.mjs';
@@ -9,13 +9,13 @@ const FROM_RE = /^From "(.+)" \(Workstream-Router\)$/;
 const NACK_BODY_RE = /^reason=([A-Z_]{1,32})(?: project=([^\n]+))?$/;
 const ASSIGN_LINE_RE = /^(?:project=(.+?)\s+)?mainHost=(\S+)\s+until=(\S+)\s*$/;
 const HANDOFF_LINE_RE = /^(?:project=(.+?)\s+)?mainHost=(\S+)\s+until=(\S+)\s+handoff=(\S+)\s+seq=([1-9]\d*)\s*$/;
-const HANDOFF_REF_RE = /^handoff=(\S+)\s+seq=([1-9]\d*)$/;
+export const HANDOFF_REF_RE = /^handoff=(\S+)\s+seq=([1-9]\d*)$/;
 const MAIN_SWITCH_LINE_RE = /^main_switch=(\S+)\s+new_main=(\S+)\s+mainHost=(\S+)\s*$/;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const MEMBER_TYPES = new Set(['WORK', 'RELEASE', 'ANSWER']);
 export const HANDOFF_DATA_MAX_BYTES = 48000;
 export const D1_KEYS = ['task', 'status', 'work_state_ref', 'evidence_ref', 'next_step'];
-const MAIN_EXTRA_KEYS = ['project_rules', 'user_questions', 'approvals'];
+export const MAIN_EXTRA_KEYS = ['project_rules', 'user_questions', 'approvals'];
 const D2_KEYS = new Set([...D1_KEYS, 'handoff_id', 'seq', 'project', 'role', 'predecessor', 'successor', 'open_questions', 'more_questions']);
 const D2_MAIN_KEYS = new Set([...D2_KEYS, ...MAIN_EXTRA_KEYS, 'seats']);
 const MAX_MAIN_SEATS = 200;
@@ -23,7 +23,6 @@ const MAX_SEAT_NAME_POINTS = 80;
 const D1_BAD_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\p{Cs}/u;
 const D1_STATUS_BAD_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]|\p{Cs}/u;
 
-const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 const eqId = (a, b) => typeof a === 'string' && typeof b === 'string'
   && (UUID_RE.test(a) && UUID_RE.test(b) ? a.toLowerCase() === b.toLowerCase() : a === b);
 const memberFrom = (u) => ({
@@ -34,7 +33,7 @@ const memberFrom = (u) => ({
 export const validateD1Value = (k, v) => typeof v === 'string' && v.trim().length > 0
   && Buffer.byteLength(v, 'utf8') <= (k === 'status' ? 8000 : 1000)
   && !(k === 'status' ? D1_STATUS_BAD_RE : D1_BAD_RE).test(v);
-const validateMainExtra = (k, v) => typeof v === 'string' && v.trim().length > 0
+export const validateMainExtra = (k, v) => typeof v === 'string' && v.trim().length > 0
   && Buffer.byteLength(v, 'utf8') <= (k === 'project_rules' ? 8000 : 4000) && !D1_STATUS_BAD_RE.test(v);
 const isValidSeatName = (name) => {
   if (typeof name !== 'string' || !name.trim()) return false;
@@ -49,7 +48,7 @@ async function readProjectForReceive(dir, projectId, d) {
 }
 
 export function isHandoffLive(u, now) {
-  if (!isObj(u)) return false;
+  if (!isPlainObject(u)) return false;
   if (u.phase === 'CONFIRMED') return true;
   if (u.phase !== 'OFFER' && u.phase !== 'RECORD') return false;
   const untilMs = Date.parse(u.until), nowMs = now instanceof Date ? now.getTime() : Number(now);
@@ -129,17 +128,17 @@ function parseHandoffData(msg, u, ownId) {
   let rec;
   try { rec = JSON.parse(lines[2]); } catch { return null; }
   const isMain = u.kind === 'main', allowed = isMain ? D2_MAIN_KEYS : D2_KEYS;
-  if (!isObj(rec) || Object.keys(rec).some((k) => !allowed.has(k)) || D1_KEYS.some((k) => !validateD1Value(k, rec[k]))) return null;
+  if (!isPlainObject(rec) || Object.keys(rec).some((k) => !allowed.has(k)) || D1_KEYS.some((k) => !validateD1Value(k, rec[k]))) return null;
   if (!eqId(rec.handoff_id, u.handoffId) || rec.seq !== u.seq || !eqId(rec.project, u.projectId) || !eqId(rec.role, u.roleId)
     || !eqId(rec.successor, ownId) || typeof rec.predecessor !== 'string' || !UUID_RE.test(rec.predecessor)) return null;
-  if (!Array.isArray(rec.open_questions) || rec.open_questions.length > 50 || rec.open_questions.some((q) => !isObj(q)
+  if (!Array.isArray(rec.open_questions) || rec.open_questions.length > 50 || rec.open_questions.some((q) => !isPlainObject(q)
     || typeof q.question !== 'string' || !q.question || typeof q.excerpt !== 'string' || Buffer.byteLength(q.excerpt, 'utf8') > 300)) return null;
   if (rec.more_questions !== undefined && (!Number.isSafeInteger(rec.more_questions) || rec.more_questions < 0)) return null;
   if (isMain) {
     if (MAIN_EXTRA_KEYS.some((k) => !validateMainExtra(k, rec[k]))) return null;
     if (!Array.isArray(rec.seats) || rec.seats.length > MAX_MAIN_SEATS) return null;
     for (const pl of rec.seats) {
-      if (!isObj(pl) || Object.keys(pl).some((k) => k !== 'role' && k !== 'name' && k !== 'session')) return null;
+      if (!isPlainObject(pl) || Object.keys(pl).some((k) => k !== 'role' && k !== 'name' && k !== 'session')) return null;
       if (typeof pl.role !== 'string' || !UUID_RE.test(pl.role) || typeof pl.session !== 'string' || !UUID_RE.test(pl.session)) return null;
       if (!isValidSeatName(pl.name)) return null;
     }
@@ -156,7 +155,7 @@ const findKey = (obj, key) => {
 
 // Older versions may still store other case spellings, so read the max across all spellings and collapse on write.
 const maxHandoffSeq = (seqMap, key) => {
-  if (!isObj(seqMap)) return undefined;
+  if (!isPlainObject(seqMap)) return undefined;
   const lo = key.toLowerCase();
   let best;
   for (const [k, v] of Object.entries(seqMap)) {
@@ -166,7 +165,7 @@ const maxHandoffSeq = (seqMap, key) => {
 };
 const mergeHandoffSeq = (seqMap, key, val) => {
   const lo = key.toLowerCase();
-  const entries = isObj(seqMap) ? Object.entries(seqMap).filter(([k]) => k.toLowerCase() !== lo) : [];
+  const entries = isPlainObject(seqMap) ? Object.entries(seqMap).filter(([k]) => k.toLowerCase() !== lo) : [];
   entries.push([lo, val]);
   return Object.fromEntries(entries);
 };
@@ -240,7 +239,7 @@ function evaluateMessage(msg, session, activeProject, now, ownId, targetProj = n
     }
     if (m && eqId(m.projectId, msg.projectId) && eqId(m.roleId, msg.roleId)
       && eqId(m.mainSessionId, info.newMain) && isPrevMainOf(m, msg.from) && eqId(m.mainSwitchId, info.handoffId)) {
-      return { action: 'accept', mainSwitch: info, mainSwitchRepeat: true, replyTo: info.newMain };
+      return { action: 'accept', mainSwitch: info, replyTo: info.newMain };
     }
     return { action: 'nack', reason: 'UNASSIGNED' };
   }
@@ -291,7 +290,7 @@ export function presentMessage(msg, dec, out, safeText) {
   for (const line of msg.text.split('\n')) out(safeText(line));
 }
 
-async function sendReply(rest, target, replyText, stored, err) {
+export async function sendReply(rest, target, replyText, stored, err) {
   try { await rest.send(target, replyText); return true; } catch (e) {
     err(stored
       ? `receive: reply was not sent (${e?.message ?? e}); run the same receive again to send the stored reply`
@@ -486,9 +485,6 @@ export async function runReceive(ctx, io) {
       return dec;
     }
     if (dec.action !== 'accept') return dec;
-    const replyTarget = dec.replyTo ?? parsed.from;
-    const finalAck = replyTarget === ackTarget ? ack
-      : (replyTarget !== '-' ? buildReply({ typ: 'ACK', ref: parsed.eventId, from: ownId, target: replyTarget }) : null);
     const swMember = cur?.membership ?? dec.membership;
     if (dec.mainSwitch && dec.clearHandoff) {
       await settleHandoffOk(sdir, cur?.handoff?.ok, d);
@@ -501,9 +497,9 @@ export async function runReceive(ctx, io) {
       membership: dec.clearMembership ? null : (dec.membership ?? prev?.membership ?? null),
       handoff: dec.handoff !== undefined ? dec.handoff : dec.clearHandoff ? undefined : isHandoffLive(prev?.handoff, now) ? prev.handoff : undefined,
       ...(dec.handoffSeqKey ? { handoffSeq: mergeHandoffSeq(prev?.handoffSeq, dec.handoffSeqKey, dec.handoffSeqVal) } : {}),
-      ledger: { ...(prev?.ledger ?? {}), [parsed.eventId]: { typ: parsed.typ, reply: finalAck, ...(dec.replyTo ? { replyTo: dec.replyTo } : {}) } },
+      ledger: { ...(prev?.ledger ?? {}), [parsed.eventId]: { typ: parsed.typ, reply: ack, ...(dec.replyTo ? { replyTo: dec.replyTo } : {}) } },
     }), d);
-    return { ...dec, finalAck, replyTarget, redirectedIds, projectName: swMember?.projectName ?? parsed.projectId };
+    return { ...dec, redirectedIds, projectName: swMember?.projectName ?? parsed.projectId };
   });
   if (res.action === 'dup') {
     const dupTarget = res.entry.replyTo ?? parsed.from;
@@ -516,8 +512,8 @@ export async function runReceive(ctx, io) {
   if (res.action === 'nack') return finishNack(res.reason, res.projectName, false);
   presentMessage(parsed, res, out, safeText);
   let ackSent = true;
-  if (res.finalAck && !(await confirmLocally(ctx, io))
-    && !(await sendReply(rest, res.replyTarget, res.finalAck, true, err))) {
+  if (ack && !(await confirmLocally(ctx, io))
+    && !(await sendReply(rest, ackTarget, ack, true, err))) {
     ackSent = false;
   }
   if (res.redirectedIds?.length) {

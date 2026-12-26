@@ -1,11 +1,11 @@
 import { RestError, UNSAFE_CHAR_RE, redact } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, UsageError, configPath, isProjectLocked,
+  FORMAT_VERSION, StateError, UsageError, configPath, eqId, isPlainObject, isProjectLocked,
   pathMod, projectPath, readConfigRecord, readProjectRecord, scanProjectRecords,
   scanSessionRecords, updateJson, withState, writeJsonAtomic, writeUninstallMark,
 } from './state.mjs';
 import {
-  DEADLINE_MS, UUID_RE, buildMessage, exitOf, normalizeText, parseHeader, runAttempt,
+  DEADLINE_MS, UUID_RE, buildMessage, makeReport, normalizeText, parseHeader, runAttempt,
 } from './delivery.mjs';
 import { findActiveMainProject, liveHandoff, readSession } from './receive.mjs';
 import { findProgram } from './models.mjs';
@@ -62,9 +62,7 @@ const mainCompletionText = (name, handoffId) => [
 ].join('\n');
 
 export const openHandoffOf = (p, rid) => (p?.handoffs ?? []).find((h) => eqId(h.roleId, rid) && OPEN_HANDOFF_STATES.has(h.state)) ?? null;
-export const hasOpenHandoff = (p, rid = null) => (p?.handoffs ?? []).some(
-  (h) => OPEN_HANDOFF_STATES.has(h.state) && (rid == null || eqId(h.roleId, rid)),
-);
+export const hasOpenHandoff = (p) => (p?.handoffs ?? []).some((h) => OPEN_HANDOFF_STATES.has(h.state));
 export const isMainRole = (p, rid) => Boolean(p?.main?.roleId && eqId(p.main.roleId, rid));
 export const isMainOrPrev = (p, sid) => eqId(p?.main?.sessionId, sid) || (p?.main?.predecessors ?? []).some((v) => eqId(v, sid));
 export const isMainSwitchUnconfirmed = (s) => Boolean(s?.mainSwitch && eqId(s.mainSwitch.to, s.sessionId) && s.mainSwitch.status !== 'CONFIRMED');
@@ -76,13 +74,13 @@ export function isEventHeldForSeat(ev, seat) {
   return !eqId(eventFromOf(ev), mw.from);
 }
 export const isHeldUnattempted = (e, seat) => !e.endState && e.state === 'PLANNED' && !(e.attempts?.length) && isEventHeldForSeat(e, seat);
-export function endHeldEvents(seat, endState) {
+export function endHeldEvents(seat) {
   if (!isMainSwitchUnconfirmed(seat)) return seat;
   let changed = false;
   const events = (seat.events ?? []).map((e) => {
     if (!isHeldUnattempted(e, seat)) return e;
     changed = true;
-    return { ...e, state: 'DONE', endState };
+    return { ...e, state: 'DONE', endState: 'FAILED(RELEASED)' };
   });
   return changed ? { ...seat, events } : seat;
 }
@@ -189,10 +187,7 @@ export function finalizeArchiveOnClose(p, nowIso) {
   });
 }
 
-export const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
-  && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 export const nonEmpty = (v) => typeof v === 'string' && v.trim().length > 0;
-export const eqId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
 export const stateOf = (s) => (s.state === 'STARTING' ? 'UNCLEAR' : s.state);
 export const slot8Of = (s) => s.roleId.slice(0, 8).toLowerCase();
 export const keyOf = (d) => (typeof d.env?.FACTORY_API_KEY === 'string'
@@ -374,6 +369,12 @@ export function lockMain(ctx, pid, fn, ownId = null) {
   });
 }
 
+// Maintenance refreshes ctx between planning and commit, so commit must read it again.
+export const planned = (planName, prepare, run) => async (ctx, { dry = false, ...args } = {}) => {
+  const plan = await prepare({ ...ctx, ...args }, args.ownId, args);
+  return { dry, ...plan, commit: dry ? null : () => run({ ...ctx, ...args, [planName]: plan }, args.key) };
+};
+
 export async function requireMain(dir, ownId, d) {
   const proj = UUID_RE.test(ownId) ? await findActiveMainProject(dir, ownId, d) : null;
   if (!proj) fail('NO_PROJECT', 'Current session is not the main of an active project');
@@ -389,7 +390,7 @@ export async function assertNotOccupied(dir, sid, d, key) {
 
 export function applyEv(s, ev) {
   let next = s;
-  if (ev.typ === 'RELEASE' && ev.endState) next = { ...endHeldEvents(next, 'FAILED(RELEASED)'), state: 'RELEASED' };
+  if (ev.typ === 'RELEASE' && ev.endState) next = { ...endHeldEvents(next), state: 'RELEASED' };
   if (ev.typ === 'MAIN_SWITCH' && ev.endState && next.mainSwitch
     && next.mainSwitch.status !== 'CONFIRMED' && eqId(next.mainSwitch.eventId, ev.eventId)) {
     next = { ...next, mainSwitch: { ...next.mainSwitch, status: ev.endState } };
@@ -405,14 +406,6 @@ export function assignDeadlineMs(ev) {
   const first = ev.firstAttemptAt ?? ev.attempts?.[0]?.at;
   const ms = first ? Date.parse(first) : NaN;
   return Number.isFinite(ms) ? ms + DEADLINE_MS : Infinity;
-}
-
-export async function sendStoredAck(rest, target, ack, err) {
-  try { await rest.send(target, ack); return true; } catch (e) {
-    err(`receive: reply was not sent (${e?.message ?? e}); `
-      + 'run the same receive again to send the stored reply');
-    return false;
-  }
 }
 
 export async function sendPlannedMainEvent(ctx, pid, eventId) {
@@ -435,28 +428,26 @@ export async function openProjects(dir, d) {
 }
 
 
-export function findSeat(proj, arg, ErrClass = UsageError) {
+export function findSeat(proj, arg) {
   const slots = proj.slots ?? [];
   const byHex = SLOT8_RE.test(arg) ? slots.filter((s) => slot8Of(s) === arg.toLowerCase()) : [];
   const matches = byHex.length ? byHex : slots.filter((s) => s.name === arg);
   if (matches.length === 1) return matches[0];
   const list = (xs) => xs.map((s) => `  - ${slot8Of(s)} ${stateOf(s)} ${s.name}`);
-  if (!matches.length) throw new ErrClass(`unknown seat: ${arg}`, list(slots));
-  throw new ErrClass(`ambiguous seat "${arg}":`, list(matches));
+  if (!matches.length) throw new UsageError(`unknown seat: ${arg}`, list(slots));
+  throw new UsageError(`ambiguous seat "${arg}":`, list(matches));
 }
 
 
-export async function listHostWorkstreams(rest, computerId, { strict = false, budgetMs = Infinity, now = null, rethrowAuth = false } = {}) {
+export async function listHostWorkstreams(rest, computerId, { strict = false, budgetMs = Infinity, now = null } = {}) {
   const sessions = [], startedMs = now ? now().getTime() : 0;
   let cursor;
   for (let page = 0; page < MAX_HOME_PAGES; page += 1) {
     if (page > 0 && now && now().getTime() - startedMs >= budgetMs) return { sessions, complete: false };
     let data;
     try { ({ data } = await rest.listWorkstreams({ computerId, limit: SHOW_PAGE_LIMIT, cursor })); } catch (err) {
-      if (err instanceof RestError) {
-        if (err.code === 'NO_KEY' || err.code === 'AUTH') throw err;
-        if (rethrowAuth && err.code === 'HTTP' && err.status === 403) throw err;
-        if (!rethrowAuth || err.code === 'TIMEOUT' || err.code === 'NETWORK' || err.code === 'HTTP') return { sessions, complete: false };
+      if (err instanceof RestError && (err.code === 'TIMEOUT' || err.code === 'NETWORK' || (err.code === 'HTTP' && err.status !== 403))) {
+        return { sessions, complete: false };
       }
       throw err;
     }
@@ -653,25 +644,10 @@ async function hasValidArchivedAt(filePath, d) {
 // Local evidence requires a complete, error-free scan of all session subfolders with exactly one
 // matching settings file carrying a valid archivedAt timestamp. Any error makes the result unclear.
 export async function hasLocalArchiveEvidence(mainSessionId, d) {
-  const listed = await listSessionSubdirs(d);
-  if (!listed) return false;
-  const target = settingsTargetName(mainSessionId);
-  const matchesByTarget = new Map([[target, []]]);
-  for (const subDir of listed.subdirs) {
-    let files;
-    try {
-      files = await d.fs.readdir(subDir);
-    } catch {
-      return false;
-    }
-    collectTargetMatches(subDir, files, listed.pm, matchesByTarget);
-  }
-  const matches = matchesByTarget.get(target);
-  if (matches.length !== 1) return false;
-  return hasValidArchivedAt(matches[0], d);
+  return (await findLocalArchivedSessions([mainSessionId], d)).size === 1;
 }
 
-// Shared pre-check scan for all due projects: reads subfolders with bounded parallelism,
+// Shared scan for one or more sessions: reads subfolders with bounded parallelism,
 // invalidates the whole scan on any folder read error, and validates each project's match alone.
 async function findLocalArchivedSessions(sessionIds, d) {
   const listed = await listSessionSubdirs(d);
@@ -721,7 +697,7 @@ function isMainCheckDue(p, hostComputerId, nowMs) {
 
 export async function findMainCheckCandidates(ctx) {
   const d = ctx.deps;
-  const cfg = ctx.cfg !== undefined ? ctx.cfg : await readConfig(ctx.dir, d);
+  const cfg = ctx.cfg;
   const hostId = cfg?.hostComputerId;
   if (!hostId) return [];
   const nowMs = d.now().getTime();
@@ -756,8 +732,6 @@ export async function checkHomePresence(rest, targetSessionId, overBudget) {
   return 'unknown';
 }
 
-const isMainAbsentFromHome = async (rest, mainSessionId, overBudget) => (await checkHomePresence(rest, mainSessionId, overBudget)) === 'absent';
-
 export async function processMainChecks(ctx, candidates) {
   const d = ctx.deps;
   for (const { pid, mainId } of candidates) {
@@ -774,8 +748,8 @@ export async function processMainChecks(ctx, candidates) {
       return p.main.sessionId;
     });
     if (!checkedMainId) continue;
-    const absent = await isMainAbsentFromHome(ctx.rest, checkedMainId, ctx.overBudget);
-    if (!absent) continue;
+    const presence = await checkHomePresence(ctx.rest, checkedMainId, ctx.overBudget);
+    if (presence !== 'absent') continue;
     await withState(ctx.argv, d, async ({ dir: sdir }) => {
       const p = await readProject(sdir, pid, d);
       if (!p || p.status === 'CLOSED' || p.closing || !eqId(p.main?.sessionId, checkedMainId)) return;
@@ -813,10 +787,6 @@ export async function inspectClosingWork(ctx) {
 
 export async function processClosingWork(ctx, push) {
   const d = ctx.deps, key = keyOf(d);
-  const rep = (ev) => ({
-    eventId: ev.eventId, typ: ev.typ, target: ev.target,
-    endState: ev.endState, exit: exitOf(ev), deadlineAt: ev.deadlineAt,
-  });
 
   // 5a: Convert MODEL/MODEL_FAILED -> DISCARDED and queue RELEASE for every ACTIVE seat.
   for (const cand of await openProjects(ctx.dir, d)) {
@@ -831,7 +801,6 @@ export async function processClosingWork(ctx, push) {
       const { proj: baseP, changed: handoffsChanged } = discardOpenHandoffs(p, 'CLOSING', 'FAILED(CLOSING)');
       let changed = handoffsChanged;
       const now = d.now(), sender = redact(baseP.name, key);
-      const endedCopies = [];
       const nextSlots = (baseP.slots ?? []).map((s) => {
         if (s.state === 'MODEL' || s.state === 'MODEL_FAILED') {
           changed = true;
@@ -840,11 +809,7 @@ export async function processClosingWork(ctx, push) {
         if (s.state === 'ACTIVE') {
           changed = true;
           const events = (s.events ?? []).map((e) => {
-            if (e.copyOf && !e.endState) {
-              const nextE = { ...e, state: 'DONE', endState: 'FAILED(CLOSING)', ...(ctx.holdReports ? { reportPending: true } : {}) };
-              endedCopies.push(nextE);
-              return nextE;
-            }
+            if (e.copyOf && !e.endState) return { ...e, state: 'DONE', endState: 'FAILED(CLOSING)', ...(ctx.holdReports ? { reportPending: true } : {}) };
             if (isHeldUnattempted(e, s)) return { ...e, state: 'DONE', endState: 'FAILED(CLOSING)' };
             return e;
           });
@@ -855,7 +820,6 @@ export async function processClosingWork(ctx, push) {
         return s;
       });
       if (changed) await writeProj(sdir, { ...baseP, slots: nextSlots }, d);
-      if (!ctx.holdReports && endedCopies.length) push?.(endedCopies.map(rep));
     });
   }
 
@@ -883,7 +847,7 @@ export async function processClosingWork(ctx, push) {
         if (curP && curS) await saveSlot(sdir, curP, applyEv(curS, nextEv), d);
       };
       const next = await runAttempt(sdir, ev, ctx.rest, d, { save: saveEv, holdReports: ctx.holdReports });
-      if (next.endState) push?.([rep(next)]);
+      if (next.endState) push?.([makeReport(next)]);
     });
   }
 }
@@ -908,15 +872,8 @@ export async function processClosingCompletion(ctx) {
   }
 }
 
-export async function startCommand(ctx, { ownId, dry = false }) {
-  const start = await prepareStart(ctx, ownId);
-  return { dry, ...start, commit: dry ? null : () => runStart({ ...ctx, start }) };
-}
-
-export async function archiveSelfCommand(ctx, { ownId, dry = false }) {
-  const archive = await prepareArchiveSelf(ctx, ownId);
-  return { dry, ...archive, commit: dry ? null : () => runArchiveSelf({ ...ctx, archive }) };
-}
+export const startCommand = planned('start', prepareStart, runStart);
+export const archiveSelfCommand = planned('archive', prepareArchiveSelf, runArchiveSelf);
 
 export async function projectCloseCommand(ctx, { ownId, dry = false }) {
   const proj = await requireMain(ctx.dir, ownId, ctx.deps);
@@ -925,7 +882,4 @@ export async function projectCloseCommand(ctx, { ownId, dry = false }) {
   return { dry, proj, commit: dry ? null : () => runProjectClose({ ...ctx, proj }) };
 }
 
-export async function uninstallCommand(ctx, { dry = false } = {}) {
-  const uninstall = await prepareUninstall(ctx);
-  return { dry, ...uninstall, commit: dry ? null : () => runUninstall({ ...ctx, uninstall }) };
-}
+export const uninstallCommand = planned('uninstall', prepareUninstall, runUninstall);

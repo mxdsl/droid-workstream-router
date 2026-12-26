@@ -78,10 +78,7 @@ function parseArgs(argv) {
     if (a === '--') { pos.push(...argv.slice(i + 1)); break; }
     if (a === '--dry') opts.dry = true;
     else if (a === '--json') opts.json = true;
-    else if (a === '--force') { opts.force = true; seen.add('--force'); }
-    else if (a === '--replace') { opts.replace = true; seen.add('--replace'); }
-    else if (a === '--main') { opts.main = true; seen.add('--main'); }
-    else if (a === '--discard-copies') { opts['discard-copies'] = true; seen.add('--discard-copies'); }
+    else if (['--force', '--replace', '--main', '--discard-copies'].includes(a)) { opts[a.slice(2)] = true; seen.add(a); }
     else if (a === '--state-dir') { if (i + 1 < argv.length) i++; }
     else if (a.startsWith('--state-dir=')) continue;
     else if ([
@@ -241,7 +238,7 @@ async function resolveTarget(target, rest, needMeta = false) {
 
 async function defaultReadStdin() {
   const chunks = [];
-  for await (const c of process.stdin) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);
+  for await (const c of process.stdin) chunks.push(c);
   return decodeUtf8File(Buffer.concat(chunks), 'standard input', (msg) => new UsageError(msg));
 }
 
@@ -314,16 +311,13 @@ function formatSendEventLine(ev, now, sentIsSuccess) {
     if (retry) return `${head}not sent yet; the router retries after ${safeText(retry)}. Do not send it again.`;
     return formatEventLine(ev, now);
   }
-  if (cls === 'unknown') {
-    const reason = notArrivedReason(last);
-    if (reason) {
-      const retry = decide(ev, now).nextRetryAt;
-      if (retry) return `${head}not sent yet: ${safeText(reason)}; the router retries after ${safeText(retry)}. Do not send it again.`;
-      return `${head}not sent: ${safeText(reason)}.`;
-    }
-    return `${head}unclear whether it arrived (open until ${safeText(ev.deadlineAt ?? '-')}). Do not send it again.`;
+  const reason = notArrivedReason(last);
+  if (reason) {
+    const retry = decide(ev, now).nextRetryAt;
+    if (retry) return `${head}not sent yet: ${safeText(reason)}; the router retries after ${safeText(retry)}. Do not send it again.`;
+    return `${head}not sent: ${safeText(reason)}.`;
   }
-  return formatEventLine(ev, now);
+  return `${head}unclear whether it arrived (open until ${safeText(ev.deadlineAt ?? '-')}). Do not send it again.`;
 }
 
 const defaultExecFile = (cmd, args, opts) => new Promise((resolve, reject) => {
@@ -337,6 +331,27 @@ const defaultExecFile = (cmd, args, opts) => new Promise((resolve, reject) => {
   }
 });
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const PREPARE = {
+  start: startCommand,
+  'team add': teamAddCommand,
+  'team show': teamManageCommand,
+  'team resolve': teamManageCommand,
+  'team cancel': teamManageCommand,
+  'team drop': teamManageCommand,
+  'team continue': teamManageCommand,
+  'team release': teamManageCommand,
+  'handoff ask': handoffAskCommand,
+  'handoff main-switch': handoffMainSwitchCommand,
+  'handoff new': handoffNewCommand,
+  'handoff abort': handoffAbortCommand,
+  'handoff start': handoffStartCommand,
+  'handoff confirm': handoffConfirmCommand,
+  question: questionCommand,
+  answer: answerCommand,
+  'archive-self': archiveSelfCommand,
+  'project close': projectCloseCommand,
+};
 
 export async function runCli(argv, deps = {}) {
   const d = {
@@ -355,6 +370,7 @@ export async function runCli(argv, deps = {}) {
     }
     return v;
   };
+  const outJson = (v) => d.out(safeJson(redactValue(v)));
   try {
     const sep = argv.indexOf('--'), stateArgv = sep === -1 ? argv : argv.slice(0, sep);
     const { cmd, opts } = parseArgs(argv);
@@ -419,13 +435,12 @@ export async function runCli(argv, deps = {}) {
       argv: stateArgv, cmd, opts, dir, format, outbox, deps: d, rest,
     };
     const emitLines = (raw, sink) => {
-      const s = Buffer.isBuffer(raw) ? raw.toString('utf8') : raw;
-      if (typeof s !== 'string' || !s) return;
-      const lines = normalizeText(s).split('\n');
+      if (typeof raw !== 'string' || !raw) return;
+      const lines = normalizeText(raw).split('\n');
       if (lines.at(-1) === '') lines.pop(); for (const l of lines) sink(l);
     };
     const rejectUninstall = ({ projects, memberships }) => {
-      if (opts.json) d.out(safeJson(redactValue({ uninstalled: false, projects, memberships })));
+      if (opts.json) outJson({ uninstalled: false, projects, memberships });
       else {
         for (const p of projects) out(
           `uninstall: project "${safeText(p.name)}" (${safeText(p.projectId.slice(0, 8))})`
@@ -439,32 +454,12 @@ export async function runCli(argv, deps = {}) {
     let commitCommand = null;
     if (cmd === 'host set') {
       await verifyComputer(rest, opts.computerId);
-    } else if (cmd === 'start') {
-      ({ commit: commitCommand } = await startCommand(ctx, { ownId, dry: opts.dry }));
-    } else if (cmd === 'team add') {
-      ({ commit: commitCommand } = await teamAddCommand(ctx, {
-        ownId, resolveTarget, key, text, model, agentModel, template, dry: opts.dry,
+    } else if (PREPARE[cmd]) {
+      ({ commit: commitCommand } = await PREPARE[cmd](ctx, {
+        ownId, resolveTarget, key, text, model, agentModel, template, handoffRecord, dry: opts.dry,
       }));
-    } else if (cmd.startsWith('team ')) {
-      ({ commit: commitCommand } = await teamManageCommand(ctx, { ownId, key, dry: opts.dry }));
-    } else if (cmd === 'handoff ask') {
-      ({ commit: commitCommand } = await handoffAskCommand(ctx, { ownId, key, dry: opts.dry }));
-    } else if (cmd === 'handoff main-switch') {
-      ({ commit: commitCommand } = await handoffMainSwitchCommand(ctx, { ownId, key, dry: opts.dry }));
-    } else if (cmd === 'handoff new') {
-      ({ commit: commitCommand } = await handoffNewCommand(ctx, { ownId, model, handoffRecord, key, dry: opts.dry }));
-    } else if (cmd === 'handoff abort') {
-      ({ commit: commitCommand } = await handoffAbortCommand(ctx, { ownId, key, dry: opts.dry }));
-    } else if (cmd === 'handoff start') {
-      ({ commit: commitCommand } = await handoffStartCommand(ctx, { ownId, handoffRecord, key, dry: opts.dry }));
-    } else if (cmd === 'handoff confirm') {
-      ({ commit: commitCommand } = await handoffConfirmCommand(ctx, { ownId, key, dry: opts.dry }));
-    } else if (cmd === 'question') {
-      ({ commit: commitCommand } = await questionCommand(ctx, { ownId, text, key, dry: opts.dry }));
     } else if (cmd === 'questions') {
       ctx.proj = await requireMain(dir, ownId, d);
-    } else if (cmd === 'answer') {
-      ({ commit: commitCommand } = await answerCommand(ctx, { ownId, text, key, dry: opts.dry }));
     } else if (cmd === 'model set') {
       ctx.model = model;
       ctx.modelSet = await prepareModelSet(ctx);
@@ -472,10 +467,6 @@ export async function runCli(argv, deps = {}) {
       if (mp && !isProjectLocked(mp) && (mp.slots ?? []).some((s) => s.state === 'ACTIVE' && s.sessionId?.toLowerCase() === opts.sessionId.toLowerCase())) {
         ctx.modelSet.mainPid = mp.projectId;
       }
-    } else if (cmd === 'archive-self') {
-      ({ commit: commitCommand } = await archiveSelfCommand(ctx, { ownId, dry: opts.dry }));
-    } else if (cmd === 'project close') {
-      ({ commit: commitCommand } = await projectCloseCommand(ctx, { ownId, dry: opts.dry }));
     } else if (cmd === 'uninstall') {
       const uPlan = await uninstallCommand(ctx, { dry: opts.dry });
       if (uPlan.blockers.blocked) rejectUninstall(uPlan.blockers);
@@ -508,17 +499,14 @@ export async function runCli(argv, deps = {}) {
       const list = await listDryDueItems(ctx, { cmd });
       const dryRun = cmd === 'uninstall' ? `droid ${UNINSTALL_ARGS.join(' ')}` : cmd;
       if (opts.json) {
-        const dueItems = list.map((item) => (typeof item === 'string'
-          ? { id: item, summary: item }
-          : { id: item?.id ?? null, summary: item?.summary ?? String(item?.id ?? '') }));
-        const payload = { dry: true, due: dueItems, wouldRun: dryRun };
+        const payload = { dry: true, due: list, wouldRun: dryRun };
         if (cmd === 'send') {
           payload.wouldSend = ctx.targets.map((t) => {
             const m = buildMessage({ typ: 'MSG', eventId: '-', projectId: '-', from: ctx.fromSession, target: t.sessionId, roleId: '-', name: ctx.fromName, text: ctx.text });
             return { sessionId: t.sessionId, name: t.name, len: m.len, sha: m.sha };
           });
         }
-        d.out(safeJson(redactValue(payload)));
+        outJson(payload);
         return EXIT.OK;
       }
       out(`dry: due events: ${list.length}`);
@@ -543,6 +531,9 @@ export async function runCli(argv, deps = {}) {
       if (Array.isArray(items)) for (const ev of items) reportLine(formatEventLine(ev, d.now(), d.sentIsSuccess));
       if (err?.event) reportLine(`${formatEventLine(err.event, d.now(), d.sentIsSuccess)} (result not saved)`);
     };
+    const commitReported = async () => {
+      try { return await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
+    };
     const reportExit = await runPreCommandMaintenance(ctx, {
       cmd,
       ownId,
@@ -557,12 +548,12 @@ export async function runCli(argv, deps = {}) {
       const { endpoint, items: all } = await fetchWorkstreams(rest), q = opts.search?.toLowerCase();
       let items = q !== undefined ? all.filter((it) => it.title.toLowerCase().includes(q) || it.sessionId.toLowerCase().includes(q)) : all;
       if (opts.limit !== undefined) items = items.slice(0, opts.limit);
-      if (opts.json) d.out(safeJson(redactValue({ endpoint, items })));
+      if (opts.json) outJson({ endpoint, items });
       else if (!items.length) out('no workstreams');
       else for (const it of items) out(`${safeText(it.sessionId)}  ${safeText(it.status)}  ${safeText(it.title)}`);
     } else if (cmd === 'status' && !opts.target) {
       const open = [...(await scanOutbox(dir, d)), ...(await scanSlotEvents(dir, d))].filter((ev) => !ev.endState);
-      if (opts.json) d.out(safeJson(redactValue({ events: open.map(jsonEvent) })));
+      if (opts.json) outJson({ events: open.map(jsonEvent) });
       else if (!open.length) out('no open events');
       else for (const ev of open) {
         const dec = decide(ev, d.now());
@@ -586,7 +577,7 @@ export async function runCli(argv, deps = {}) {
         if (e instanceof RestError && e.code === 'HTTP' && (e.status === 403 || e.status === 404)) note = `messages unavailable (HTTP ${e.status})`;
         else throw e;
       }
-      if (opts.json) d.out(safeJson(redactValue({ sessionId, title, status, updatedAt, latestAssistant, note })));
+      if (opts.json) outJson({ sessionId, title, status, updatedAt, latestAssistant, note });
       else {
         for (const l of [`title: ${safeText(title)}`, `status: ${safeText(status)}`, `updated: ${safeText(updatedAt ?? '-')}`, `latest: ${safeText(latestAssistant ?? '-', true)}`]) out(l);
         if (note) out(`note: ${note}`);
@@ -594,7 +585,7 @@ export async function runCli(argv, deps = {}) {
     } else if (cmd === 'replies') {
       const { sessionId } = ctx;
       const messages = extractMessages((await rest.getMessages(sessionId, { limit: opts.limit })).data).map((m) => ({ role: m?.role || 'unknown', text: msgText(m) }));
-      if (opts.json) d.out(safeJson(redactValue({ sessionId, messages })));
+      if (opts.json) outJson({ sessionId, messages });
       else for (const m of messages) out(`[${safeText(m.role)}] ${safeText(m.text, true)}`);
     } else if (cmd === 'host set') {
       await withState(stateArgv, d, ({ dir: sdir }) =>
@@ -617,7 +608,7 @@ export async function runCli(argv, deps = {}) {
       const now = d.now();
       for (const ev of events) cmdExit = Math.max(cmdExit, sendExitOf(ev, now, d.sentIsSuccess));
       consumed = cmdExit === EXIT.OK || cmdExit === EXIT.PENDING;
-      if (opts.json) d.out(safeJson(redactValue({ events: events.map(jsonEvent) })));
+      if (opts.json) outJson({ events: events.map(jsonEvent) });
       else for (const ev of events) out(formatSendEventLine(ev, now, d.sentIsSuccess));
     } else if (cmd === 'model set') {
       const res = await runModelSet(ctx, {
@@ -627,10 +618,10 @@ export async function runCli(argv, deps = {}) {
       if (res.ok) await noteModelChange(ctx, ownId, opts.sessionId, ctx.model);
       cmdExit = res.ok ? EXIT.OK : EXIT.FAIL;
       if (opts.json) {
-        d.out(safeJson(redactValue({
+        outJson({
           sessionId: opts.sessionId, model: ctx.model,
           result: res.ok ? 'OK' : 'MODEL_FAILED', cause: res.ok ? null : res.cause,
-        })));
+        });
       } else {
         out(res.ok ? `model set: ok modelId=${safeText(res.modelId)}` : `model set: MODEL_FAILED(${safeText(res.cause)})`);
       }
@@ -647,7 +638,7 @@ export async function runCli(argv, deps = {}) {
     } else if (cmd === 'handoff') {
       const p = UUID_RE.test(ownId) ? await findActiveMainProject(dir, ownId, d) : null;
       const list = listHandoffEntries(p, d.now().getTime());
-      if (opts.json) d.out(safeJson(redactValue({ handoffs: list.map((h) => ({ ...h, ...(markerOf(h) ? { marker: markerOf(h) } : {}) })) })));
+      if (opts.json) outJson({ handoffs: list.map((h) => ({ ...h, ...(markerOf(h) ? { marker: markerOf(h) } : {}) })) });
       else if (!list.length) out('handoff: none');
       else for (const h of list) {
         const id8 = h.handoffId.slice(0, 8), isM = h.kind === 'main';
@@ -660,32 +651,29 @@ export async function runCli(argv, deps = {}) {
         }
       }
     } else if (cmd === 'handoff ask') {
-      let r;
-      try { r = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
+      const r = await commitReported();
       const now = d.now();
       cmdExit = sendExitOf(r.ev, now, d.sentIsSuccess);
-      if (opts.json) d.out(safeJson(redactValue({ seat: r.slot8, passcode: r.passcode, event: jsonEvent(r.ev) })));
+      if (opts.json) outJson({ seat: r.slot8, passcode: r.passcode, event: jsonEvent(r.ev) });
       else {
         if (r.held) out(`event ${r.ev.eventId.slice(0, 8).toLowerCase()} waits until seat ${r.slot8} confirms the main change`);
         else out(formatSendEventLine(r.ev, now, d.sentIsSuccess));
         out(`handoff ask seat=${r.slot8} passcode=${r.passcode}`);
       }
     } else if (cmd === 'handoff main-switch') {
-      let r;
-      try { r = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
+      const r = await commitReported();
       cmdExit = exitOf(r.ev);
-      if (opts.json) d.out(safeJson(redactValue({ seat: r.slot8, handoffId: r.handoffId, event: jsonEvent(r.ev) })));
+      if (opts.json) outJson({ seat: r.slot8, handoffId: r.handoffId, event: jsonEvent(r.ev) });
       else out(formatEventLine(r.ev, d.now()));
     } else if (cmd === 'handoff new') {
-      let r;
-      try { r = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
+      const r = await commitReported();
       const h = r.handoff, id8 = h.handoffId.slice(0, 8), st = h.state === 'STARTING' ? 'UNCLEAR' : h.state;
       cmdExit = r.exit;
       if (opts.json) {
-        d.out(safeJson(redactValue({
+        outJson({
           handoffId: h.handoffId, seq: h.seq, state: st, reason: h.reason ?? null, to: h.to ?? null,
           ...(r.ev ? { event: jsonEvent(r.ev) } : {}),
-        })));
+        });
       } else {
         if (r.ev) { out(formatEventLine(r.ev, d.now())); out(`handoff=${id8} successor=${h.to}`); }
         for (const l of r.lines ?? []) out(l);
@@ -693,14 +681,12 @@ export async function runCli(argv, deps = {}) {
       }
     } else if (cmd === 'handoff abort') {
       const r = await commitCommand(), h = r.handoff;
-      if (opts.json) d.out(safeJson(redactValue({ handoffId: h.handoffId, state: h.state, reason: h.reason, startOpen: Boolean(h.startOpen), to: h.to ?? null })));
+      if (opts.json) outJson({ handoffId: h.handoffId, state: h.state, reason: h.reason, startOpen: Boolean(h.startOpen), to: h.to ?? null });
       else { out(`handoff ${h.handoffId.slice(0, 8)}: aborted`); if (r.note) out(r.note); }
     } else if (cmd === 'handoff start' || cmd === 'handoff confirm') {
-      let r;
-      try { r = await commitCommand(); }
-      catch (err) { reportPartial([], err); throw err; }
+      const r = await commitReported();
       cmdExit = exitOf(r.ev);
-      if (opts.json) d.out(safeJson(redactValue({ handoffId: r.handoffId, ...(r.seq ? { seq: r.seq } : {}), event: jsonEvent(r.ev) })));
+      if (opts.json) outJson({ handoffId: r.handoffId, ...(r.seq ? { seq: r.seq } : {}), event: jsonEvent(r.ev) });
       else {
         out(formatEventLine(r.ev, d.now()));
         out(cmd === 'handoff start' ? `handoff=${r.handoffId.slice(0, 8)}`
@@ -708,12 +694,11 @@ export async function runCli(argv, deps = {}) {
         if (r.note) out(r.note);
       }
     } else if (cmd === 'question') {
-      let ev;
-      try { ev = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
+      const ev = await commitReported();
       const now = d.now();
       cmdExit = sendExitOf(ev, now, d.sentIsSuccess);
       consumed = cmdExit === EXIT.OK || cmdExit === EXIT.PENDING;
-      if (opts.json) d.out(safeJson(redactValue(jsonEvent(ev))));
+      if (opts.json) outJson(jsonEvent(ev));
       else out(formatSendEventLine(ev, now, d.sentIsSuccess));
     } else if (cmd === 'questions') {
       const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -721,13 +706,13 @@ export async function runCli(argv, deps = {}) {
         cmp(String(a.receivedAt ?? ''), String(b.receivedAt ?? ''))
         || cmp(String(a.questionId ?? ''), String(b.questionId ?? '')));
       if (opts.json) {
-        d.out(safeJson(redactValue({
+        outJson({
           questions: qs.map((q) => ({
             questionId: q.questionId, eventId: q.eventId, slot8: q.roleId.slice(0, 8).toLowerCase(),
             roleId: q.roleId, state: q.answer ? 'ANSWERED' : 'OPEN', childName: q.childName,
             text: q.text, receivedAt: q.receivedAt, answer: q.answer ?? null,
           })),
-        })));
+        });
       } else if (!qs.length) out('questions: none');
       else for (const q of qs) {
         const s8 = q.roleId.slice(0, 8).toLowerCase(), st = q.answer ? 'ANSWERED' : 'OPEN';
@@ -736,15 +721,14 @@ export async function runCli(argv, deps = {}) {
         if (q.answer) out(safeText(`  answer source=${q.answer.source} at=${q.answer.answeredAt}`));
       }
     } else if (cmd === 'answer') {
-      let r;
-      try { r = await commitCommand(); } catch (err) { reportPartial([], err); throw err; }
+      const r = await commitReported();
       const s8 = r.seat.roleId.slice(0, 8).toLowerCase(), now = d.now();
       cmdExit = sendExitOf(r.ev, now, d.sentIsSuccess);
       consumed = cmdExit === EXIT.OK || cmdExit === EXIT.PENDING;
       if (opts.json) {
-        d.out(safeJson(redactValue({
+        outJson({
           questionId: r.question.questionId, slot8: s8, source: opts.source, event: jsonEvent(r.ev),
-        })));
+        });
       } else {
         out(safeText(`answer: question=${r.question.questionId} seat=${s8} source=${opts.source}`));
         if (r.held) out(`event ${r.ev.eventId.slice(0, 8).toLowerCase()} waits until seat ${s8} confirms the main change`);
@@ -755,14 +739,10 @@ export async function runCli(argv, deps = {}) {
     } else if (cmd === 'start') {
       const proj = await commitCommand();
       const roleId = proj.main?.roleId ?? '';
-      if (opts.json) d.out(safeJson(redactValue({ projectId: proj.projectId, name: proj.name, roleId, status: proj.status })));
+      if (opts.json) outJson({ projectId: proj.projectId, name: proj.name, roleId, status: proj.status });
       else out(`start: project ${safeText(proj.projectId)} main roleId=${safeText(roleId)} name="${safeText(proj.name)}"`);
     } else if (cmd === 'team add' || cmd.startsWith('team ')) {
-      let r;
-      try { r = await commitCommand(); } catch (err) {
-        reportPartial([], err);
-        throw err;
-      }
+      const r = await commitReported();
       const s = r.seat, s8 = s.roleId.slice(0, 8).toLowerCase();
       const st = s.state === 'STARTING' ? 'UNCLEAR' : s.state;
       cmdExit = r.exit ?? 0;
@@ -775,7 +755,7 @@ export async function runCli(argv, deps = {}) {
           : { slot8: s8, roleId: s.roleId, state: st, sessionId: s.sessionId ?? null, name: s.name,
             ...(cmd === 'team drop' ? { note: r.note } : s.reason ? { reason: s.reason } : {}),
             ...(r.discardedCopies?.length ? { discardedCopies: r.discardedCopies } : {}) };
-        d.out(safeJson(redactValue(j)));
+        outJson(j);
       } else if (cmd === 'team show') {
         const sid = safeText(s.sessionId ?? '-'), host = safeText(s.hostComputerId ?? '-');
         out(`seat ${s8} ${st} session=${sid} host=${host} name="${safeText(s.name)}"`);
@@ -794,8 +774,7 @@ export async function runCli(argv, deps = {}) {
       }
     } else if (cmd === 'archive-self') {
       const r = await commitCommand(); cmdExit = r.archived ? EXIT.OK : EXIT.FAIL;
-      if (opts.json) d.out(safeJson(redactValue(
-        { archived: r.archived, sessionId: r.sessionId, already: r.already })));
+      if (opts.json) outJson({ archived: r.archived, sessionId: r.sessionId, already: r.already });
       if (!r.archived) d.err(errLine(`archive-self: archiving not confirmed (${r.reason}); `
         + `archive this session manually in the Factory app: ${r.sessionId}`));
       else if (!opts.json)
@@ -803,8 +782,8 @@ export async function runCli(argv, deps = {}) {
     } else if (cmd === 'project close') {
       const r = await commitCommand();
       if (!r.closed) {
-        if (opts.json) d.out(safeJson(redactValue(
-          { closed: false, projectId: r.projectId, seats: r.seats, ...(r.releases?.length ? { releases: r.releases } : {}) })));
+        if (opts.json) outJson(
+          { closed: false, projectId: r.projectId, seats: r.seats, ...(r.releases?.length ? { releases: r.releases } : {}) });
         else {
           if (r.seats.length) {
             out(`close: project "${safeText(r.name)}" has ${r.seats.length} open seats`);
@@ -817,7 +796,7 @@ export async function runCli(argv, deps = {}) {
         throw new StateError(r.seats.length ? 'OPEN_SEATS' : 'OPEN_RELEASE', EXIT.REJECTED,
           r.seats.length ? 'Project has open seats' : 'Project has open releases');
       }
-      if (opts.json) d.out(safeJson(redactValue({ closed: true, projectId: r.projectId })));
+      if (opts.json) outJson({ closed: true, projectId: r.projectId });
       else out(`close: project "${safeText(r.name)}" closed`);
     } else if (cmd === 'uninstall') {
       const r = await commitCommand(); if (r.blocked) rejectUninstall(r.blockers);
@@ -828,10 +807,10 @@ export async function runCli(argv, deps = {}) {
         if (r.markError) {
           d.err(errLine(`uninstall: could not write ${UNINSTALL_MARK} (${r.markError}); a tick already running may still finish its work`));
         }
-        if (opts.json) d.out(safeJson(redactValue({ uninstalled: true, stateDir: dir })));
+        if (opts.json) outJson({ uninstalled: true, stateDir: dir });
         else out(`uninstall: done; state folder kept: ${safeText(dir)}`);
       } else {
-        if (opts.json) d.out(safeJson(redactValue({ uninstalled: false, exit: r.exit })));
+        if (opts.json) outJson({ uninstalled: false, exit: r.exit });
         d.err(errLine(`uninstall: droid plugin uninstall failed (exit ${r.exit})`));
       }
     }

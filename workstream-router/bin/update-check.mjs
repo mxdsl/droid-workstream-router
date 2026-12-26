@@ -1,6 +1,9 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import path from 'node:path';
-import { StateError, assertCurrentFormat, checkStateDir, pathMod, resolveStateDir, writeAuxiliaryJsonAtomic } from './state.mjs';
+import {
+  StateError, assertCurrentFormat, checkStateDir, cmpSemver, isPlainObject, parseSemver,
+  pathMod, resolveStateDir, writeAuxiliaryJsonAtomic,
+} from './state.mjs';
 
 const DROID_DIR = '.' + 'factory';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -15,16 +18,8 @@ const HEX_40_RE = /^[0-9a-f]{40}$/i;
 const MARKETPLACE_DIR_RE = /^([A-Za-z0-9_.][A-Za-z0-9_.@-]{0,99})-[0-9a-f]{12}$/i;
 const REPO_PART_RE = /^[A-Za-z0-9_.-]{1,100}$/;
 const REF_RE = /^[A-Za-z0-9_][A-Za-z0-9._/@-]{0,199}$/;
-const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
-const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
-  && [Object.prototype, null].includes(Object.getPrototypeOf(v));
-const parseSemver = (v) => {
-  const m = typeof v === 'string' ? SEMVER_RE.exec(v) : null;
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
-};
 const parseVTag = (v) => (typeof v === 'string' && v.startsWith('v') ? parseSemver(v.slice(1)) : null);
-const cmpSemver = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
 const isDue = (iso, nowMs) => {
   const t = typeof iso === 'string' ? Date.parse(iso) : NaN;
   return !Number.isFinite(t) || Math.abs(nowMs - t) >= DAY_MS;
@@ -74,11 +69,11 @@ async function resolveSource(stateDir, deps, uc) {
   for (const name of names.filter((n) => n.toLowerCase().endsWith('.json')).sort()) {
     let data;
     try { data = JSON.parse(await deps.fs.readFile(pm.join(kmDir, name), 'utf8')); } catch { continue; }
-    if (isObj(data) && data.name === marketplace) matches.push(data);
+    if (isPlainObject(data) && data.name === marketplace) matches.push(data);
   }
   if (matches.length !== 1) return null;
   const src = matches[0].entry?.source;
-  if (!isObj(src) || src.source !== 'github' || !isValidRepo(src.repo)) return null;
+  if (!isPlainObject(src) || src.source !== 'github' || !isValidRepo(src.repo)) return null;
   let ref = null;
   if (src.ref !== undefined && src.ref !== null) {
     if (!isValidRef(src.ref)) return null;
@@ -95,7 +90,7 @@ async function readRecord(file, deps) {
   }
   try {
     const data = JSON.parse(raw);
-    return isObj(data) && data.v === 1 ? data : null;
+    return isPlainObject(data) && data.v === 1 ? data : null;
   } catch { return null; }
 }
 

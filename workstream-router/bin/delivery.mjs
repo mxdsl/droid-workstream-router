@@ -313,7 +313,6 @@ export function makeReport(ev) {
     target: ev.target,
     endState: ev.endState,
     exit: exitOf(ev),
-    deadlineAt: ev.deadlineAt,
     ...(refusal ? { refusal } : {}),
   };
 }
@@ -390,57 +389,42 @@ export async function processDue(ctx) {
   const hold = (ev) => (ctx.holdReports ? { ...ev, reportPending: true } : ev);
   try {
     return await withState(ctx.argv, ctx.deps, async ({ dir }) => {
-      const readOpen = async (id) => {
+      const finish = async (ev, endState) => {
+        const next = hold({ ...ev, state: 'DONE', endState });
+        await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), next, ctx.deps);
+        reports.push(makeReport(next));
+      };
+      const load = async (id) => {
         const ev = await readOutboxRecord(dir, id, ctx.deps);
-        return !ev || ev.endState ? null : ev;
+        if (!ev || ev.endState) return null;
+        if (!hasValidProjectId(ev)) { await finish(ev, 'FAILED(LEGACY_ENTRY)'); return null; }
+        if (await isOutboxBlocked(dir, ev, ctx.deps)) { await finish(ev, 'FAILED(CLOSING)'); return null; }
+        return ev;
       };
-      const finishBlocked = async (ev) => {
-        const next = hold({ ...ev, state: 'DONE', endState: 'FAILED(CLOSING)' });
-        await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), next, ctx.deps);
-        reports.push(makeReport(next));
-      };
-      const finish = async (ev, dec) => {
-        const next = hold({ ...ev, state: 'DONE', endState: dec.action === 'history' ? await checkHistory(ctx.rest, ev) : dec.endState });
-        await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), next, ctx.deps);
-        reports.push(makeReport(next));
+      const decideOrFinish = async (ev) => {
+        const dec = decide(ev, ctx.deps.now());
+        if (dec.action === 'history') await finish(ev, await checkHistory(ctx.rest, ev));
+        else if (dec.action === 'finalize') await finish(ev, dec.endState);
+        return dec.action;
       };
       for (const { ev: cand } of deadlines) {
         if (ctx.overBudget?.()) break;
-        const ev = await readOpen(cand.eventId);
-        if (!ev) continue;
-        if (!hasValidProjectId(ev)) { await finish(ev, { action: 'finalize', endState: 'FAILED(LEGACY_ENTRY)' }); continue; }
-        if (await isOutboxBlocked(dir, ev, ctx.deps)) { await finishBlocked(ev); continue; }
-        const dec = decide(ev, ctx.deps.now());
-        if (dec && (dec.action === 'history' || dec.action === 'finalize')) await finish(ev, dec);
+        const ev = await load(cand.eventId);
+        if (ev) await decideOrFinish(ev);
       }
-      let retriesDone = 0;
-      for (const { ev: cand } of firsts) {
-        if (retriesDone >= MAX_DUE_RETRIES || ctx.overBudget?.()) break;
-        const ev = await readOpen(cand.eventId);
+      const sends = [...firsts.map((x) => ({ ev: x.ev, first: true })), ...retries];
+      for (const { ev: cand, first } of sends) {
+        if (ctx.outboxRetriesUsed >= MAX_DUE_RETRIES || ctx.overBudget?.()) break;
+        const ev = await load(cand.eventId);
         if (!ev) continue;
-        if (!hasValidProjectId(ev)) { await finish(ev, { action: 'finalize', endState: 'FAILED(LEGACY_ENTRY)' }); continue; }
-        if (await isOutboxBlocked(dir, ev, ctx.deps)) { await finishBlocked(ev); continue; }
-        if (!isOutboxFirst(ev)) continue;
-        retriesDone += 1;
-        ctx.outboxRetriesUsed = retriesDone;
+        if (first) {
+          if (!isOutboxFirst(ev)) continue;
+        } else if (await decideOrFinish(ev) !== 'retry') {
+          continue;
+        }
+        ctx.outboxRetriesUsed += 1;
         const next = await runAttempt(dir, ev, ctx.rest, ctx.deps, { holdReports: ctx.holdReports });
         if (next.endState) reports.push(makeReport(next));
-      }
-      for (const { ev: cand } of retries) {
-        if (retriesDone >= MAX_DUE_RETRIES || ctx.overBudget?.()) break;
-        const ev = await readOpen(cand.eventId);
-        if (!ev) continue;
-        if (!hasValidProjectId(ev)) { await finish(ev, { action: 'finalize', endState: 'FAILED(LEGACY_ENTRY)' }); continue; }
-        if (await isOutboxBlocked(dir, ev, ctx.deps)) { await finishBlocked(ev); continue; }
-        const dec = decide(ev, ctx.deps.now());
-        if (!dec) continue;
-        if (dec.action === 'history' || dec.action === 'finalize') await finish(ev, dec);
-        else if (dec.action === 'retry') {
-          retriesDone += 1;
-          ctx.outboxRetriesUsed = retriesDone;
-          const next = await runAttempt(dir, ev, ctx.rest, ctx.deps, { holdReports: ctx.holdReports });
-          if (next.endState) reports.push(makeReport(next));
-        }
       }
       return reports;
     });

@@ -1,13 +1,12 @@
 import { constants as fsConstants } from 'node:fs';
 import { RestError } from './rest.mjs';
 import {
-  STATE_DIR_NAME, StateError, checkStateDir, isProjectLocked, pathMod,
+  STATE_DIR_NAME, StateError, checkStateDir, eqId, isPlainObject, isProjectLocked, pathMod,
   readProjectRecord, scanProjectRecords, withState, writeJsonAtomic,
 } from './state.mjs';
 import { buildMessage, extractMessages, msgText } from './delivery.mjs';
 
 export const CHECK_TEXT = 'Model check. Reply with one short line; no other action.';
-export const POLL_INTERVAL_MS = 15000;
 export const POLL_SCHEDULE_MS = [1000, 2000, 4000, 8000, 15000];
 export const POLL_LIMIT_MS = 300000;
 export const MODEL_CACHE_FILE = 'model-cache.json';
@@ -25,12 +24,6 @@ function getMemo(deps) {
   }
   return memo;
 }
-
-const isPlainObject = (v) => {
-  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-};
 
 const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length > 0);
 
@@ -160,11 +153,6 @@ function parseHelpSections(text) {
     if (id) section.push(id);
   }
   return { available, custom };
-}
-
-export function parseHelpModels(text) {
-  const { available, custom } = parseHelpSections(text);
-  return [...available, ...custom];
 }
 
 export function customModelIds(settings) {
@@ -299,7 +287,7 @@ export async function resolveModel(input, deps) {
   }
 }
 
-export const restCause = (prefix, err) => (err.code === 'HTTP' ? `${prefix}_HTTP_${err.status}` : `${prefix}_${err.code}`);
+const restCause = (prefix, err) => (err.code === 'HTTP' ? `${prefix}_HTTP_${err.status}` : `${prefix}_${err.code}`);
 const isCheckMsg = (m, header) => m?.role === 'user'
   && Number.isSafeInteger(m.seq)
   && msgText(m).split('\n').some((l) => l.replace(/\r$/, '') === header);
@@ -350,11 +338,7 @@ export async function readCheckAnswer(rest, sessionId, header, model, { limitMs 
   return { ok: true, modelId: got };
 }
 
-export const buildCheck = ({ sessionId, from = '-', projectId = '-', roleId = '-', name = '-' }, deps) =>
-  buildMessage({ typ: 'CHECK', eventId: deps.randomUUID(), projectId, from, target: sessionId, roleId, name, text: CHECK_TEXT });
-
 const INACTIVE_MODEL_SEATS = new Set(['RELEASED', 'DISCARDED']);
-const eqId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
 
 async function findTargetProjectIds(dir, sessionId, deps) {
   const projects = await scanProjectRecords(dir, deps);
@@ -392,7 +376,7 @@ export async function verifyModel({
     if (err instanceof RestError) return { ok: false, cause: restCause('PATCH', err) };
     throw err;
   }
-  const msg = buildCheck({ sessionId, from, projectId, roleId, name }, deps);
+  const msg = buildMessage({ typ: 'CHECK', eventId: deps.randomUUID(), projectId, from, target: sessionId, roleId, name, text: CHECK_TEXT });
   try { await runCheck(() => rest.send(sessionId, msg.body)); } catch (err) {
     if (err instanceof RestError) return { ok: false, cause: restCause('CHECK', err) };
     throw err;

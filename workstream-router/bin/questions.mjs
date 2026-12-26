@@ -1,11 +1,11 @@
 import { redact } from './rest.mjs';
-import { FORMAT_VERSION, UsageError, isProjectLocked, withState } from './state.mjs';
+import { FORMAT_VERSION, UsageError, eqId, isProjectLocked, withState } from './state.mjs';
 import { UUID_RE, buildMessage, buildReply, parseHeader, runAttempt } from './delivery.mjs';
-import { confirmLocally, readSession } from './receive.mjs';
+import { confirmLocally, readSession, sendReply } from './receive.mjs';
 import {
-  SLOT8_RE, appendQBlock, assertNoHandoff, eqId, fail, findSlot, isEventHeldForSeat,
+  SLOT8_RE, appendQBlock, assertNoHandoff, fail, findSlot, isEventHeldForSeat,
   isMainOrPrev, keyOf, lockMain, lockProj, mainAsSeat, makeSlotEv,
-  putBy, putEv, putRole, readProject, requireMain, saveSlot, sendPlannedMainEvent, sendStoredAck,
+  planned, putBy, putEv, putRole, readProject, requireMain, saveSlot, sendPlannedMainEvent,
   slot8Of, stateOf, writeProj,
 } from './project.mjs';
 
@@ -33,7 +33,7 @@ export async function handleQuestion(ctx, { out, err, safeText }) {
     : buildReply({ typ: 'ACK', ref: msg.eventId, from: ownId, target: msg.from }));
   const replyDup = async (storedAck) => {
     out(safeText(`receive: e=${msg.eventId} already accepted`));
-    const sent = !storedAck || (await sendStoredAck(rest, msg.from, storedAck, err));
+    const sent = !storedAck || (await sendReply(rest, msg.from, storedAck, true, err));
     return { exit: sent ? 0 : 1, consumed: sent };
   };
   const projPre = await readProject(dir, msg.projectId, d);
@@ -78,7 +78,7 @@ export async function handleQuestion(ctx, { out, err, safeText }) {
   const { childName, questionId } = res.entry;
   out(safeText(`receive: QUESTION e=${msg.eventId} from "${childName}" question=${questionId}`));
   for (const line of msg.text.split('\n')) out(safeText(line));
-  const ackSent = (await confirmLocally(ctx)) || (await sendStoredAck(rest, msg.from, ack, err));
+  const ackSent = (await confirmLocally(ctx)) || (await sendReply(rest, msg.from, ack, true, err));
   if (res.fwdId) await sendPlannedMainEvent(ctx, projPre.projectId, res.fwdId);
   return { exit: ackSent ? 0 : 1, consumed: ackSent };
 }
@@ -143,7 +143,7 @@ async function prepareAnswer(ctx, ownId) {
   const { dir, opts, rest, deps: d } = ctx;
   const proj = await requireMain(dir, ownId, d);
   if (isProjectLocked(proj)) fail('CLOSING', 'Project is closing');
-  const question = findQuestion(proj, opts.questionId, UsageError);
+  const question = findQuestion(proj, opts.questionId);
   if (question.answer) fail('ANSWERED', 'Question is already answered');
   checkAnswerSeat(findSlot(proj, question.roleId));
   rest.preflight();
@@ -191,7 +191,4 @@ export async function questionCommand(ctx, { ownId, text, key, dry = false }) {
   return { dry, membership, commit: dry ? null : () => runQuestion({ ...ctx, ownId, text }, key) };
 }
 
-export async function answerCommand(ctx, { ownId, text, key, dry = false }) {
-  const answer = await prepareAnswer(ctx, ownId);
-  return { dry, ...answer, commit: dry ? null : () => runAnswer({ ...ctx, answer, text }, key) };
-}
+export const answerCommand = planned('answer', prepareAnswer, runAnswer);

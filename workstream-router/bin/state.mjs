@@ -41,17 +41,18 @@ export const defaultDeps = () => ({
 });
 
 const isEnoent = (err) => Boolean(err && err.code === 'ENOENT');
-const isPlainObject = (v) => {
+export const isPlainObject = (v) => {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
 };
-const parseSemver = (v) => {
+export const eqId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+export const parseSemver = (v) => {
   if (typeof v !== 'string') return null;
   const m = SEMVER_RE.exec(v);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 };
-const cmpSemver = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
+export const cmpSemver = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
 
 export function readCodeVersion(filePath = PLUGIN_MANIFEST_PATH) {
   try {
@@ -176,63 +177,25 @@ export const readProjectRecord = (dir, id, deps) => checkJsonVersion(projectPath
 export const readSessionRecord = (dir, id, deps) => checkJsonVersion(sessionPath(dir, id, deps), deps);
 export const readOutboxRecord = (dir, id, deps) => checkJsonVersion(outboxEventPath(dir, id, deps), deps);
 
-async function readStateSubdir(dir, sub, deps) {
-  const pm = pathMod(deps.platform);
-  const subDir = pm.join(dir, sub);
-  try { return { pm, subDir, names: await deps.fs.readdir(subDir) }; } catch (e) {
-    if (isEnoent(e)) return null;
-    fail('NOT_WRITABLE', 6, `Cannot read ${sub} directory`);
-  }
-}
+const READ_CONCURRENCY = 8;
+const isJson = (name) => name.endsWith('.json');
+const isAnyCaseJson = (name) => isJson(name.toLowerCase());
+const isOutboxFile = (name) => OUTBOX_RE.test(name);
+const presentData = (records) => records.filter((r) => r.data !== null).map((r) => r.data);
 
-export async function scanProjectRecords(dir, deps) {
-  const found = await readStateSubdir(dir, 'projects', deps);
-  if (!found) return [];
-  const out = [];
-  for (const n of found.names.filter((x) => x.endsWith('.json')).sort()) {
-    const data = await checkJsonVersion(found.pm.join(found.subDir, n), deps);
-    if (data !== null) out.push(data);
-  }
-  return out;
-}
-
-export async function scanSessionRecords(dir, deps) {
-  const found = await readStateSubdir(dir, 'sessions', deps);
-  if (!found) return [];
-  const out = [];
-  for (const n of found.names.filter((x) => x.endsWith('.json')).sort()) {
-    const data = await checkJsonVersion(found.pm.join(found.subDir, n), deps);
-    out.push({ id: n.slice(0, -5), data });
-  }
-  return out;
-}
-
-export async function scanOutboxRecords(dir, deps) {
-  const found = await readStateSubdir(dir, 'outbox', deps);
-  if (!found) return [];
-  const out = [];
-  for (const n of found.names.filter((x) => OUTBOX_RE.test(x)).sort()) {
-    const data = await checkJsonVersion(found.pm.join(found.subDir, n), deps);
-    if (data !== null) out.push(data);
-  }
-  return out;
-}
-
-const CHECK_DIR_CONCURRENCY = 8;
-
-async function checkDirVersions(dir, sub, deps, outbox = null) {
+async function readSubdirRecords(dir, sub, accepts, deps) {
   const pm = pathMod(deps.platform);
   const subDir = pm.join(dir, sub);
   let names;
   try {
     names = await deps.fs.readdir(subDir);
   } catch (e) {
-    if (isEnoent(e)) return;
+    if (isEnoent(e)) return [];
     fail('NOT_WRITABLE', 6, `Cannot read ${sub} directory`);
   }
-  const files = names.filter((x) => x.toLowerCase().endsWith('.json')).sort();
-  if (!files.length) return;
-  const results = outbox ? new Array(files.length).fill(null) : null;
+  const files = names.filter(accepts).sort();
+  if (!files.length) return [];
+  const records = new Array(files.length);
   let next = 0;
   let firstErrIdx = Infinity;
   let firstErr;
@@ -241,19 +204,29 @@ async function checkDirVersions(dir, sub, deps, outbox = null) {
       const i = next++;
       const name = files[i];
       try {
-        const data = await checkJsonVersion(pm.join(subDir, name), deps);
-        if (results && data !== null && OUTBOX_RE.test(name)) results[i] = data;
+        records[i] = { name, data: await checkJsonVersion(pm.join(subDir, name), deps) };
       } catch (e) {
         if (i < firstErrIdx) { firstErrIdx = i; firstErr = e; }
       }
     }
   };
   // Drain started workers before throwing so no reader stays open on Windows and an earlier file's error still wins.
-  await Promise.all(Array.from({ length: Math.min(CHECK_DIR_CONCURRENCY, files.length) }, () => worker()));
+  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, files.length) }, () => worker()));
   if (firstErrIdx !== Infinity) throw firstErr;
-  if (results) {
-    for (const data of results) if (data !== null) outbox.push(data);
-  }
+  return records;
+}
+
+export async function scanProjectRecords(dir, deps) {
+  return presentData(await readSubdirRecords(dir, 'projects', isJson, deps));
+}
+
+export async function scanSessionRecords(dir, deps) {
+  return (await readSubdirRecords(dir, 'sessions', isJson, deps))
+    .map(({ name, data }) => ({ id: name.slice(0, -5), data }));
+}
+
+export async function scanOutboxRecords(dir, deps) {
+  return presentData(await readSubdirRecords(dir, 'outbox', isOutboxFile, deps));
 }
 
 export async function checkState(argv, deps, { full = true } = {}) {
@@ -262,10 +235,11 @@ export async function checkState(argv, deps, { full = true } = {}) {
   const format = await readFormat(dir, deps);
   if (!full) return { dir, format };
   await checkJsonVersion(pathMod(deps.platform).join(dir, 'config.json'), deps);
-  await checkDirVersions(dir, 'projects', deps);
-  const outbox = [];
-  await checkDirVersions(dir, 'outbox', deps, outbox);
-  await checkDirVersions(dir, 'sessions', deps);
+  await readSubdirRecords(dir, 'projects', isAnyCaseJson, deps);
+  const outbox = presentData(
+    (await readSubdirRecords(dir, 'outbox', isAnyCaseJson, deps)).filter((r) => isOutboxFile(r.name)),
+  );
+  await readSubdirRecords(dir, 'sessions', isAnyCaseJson, deps);
   return { dir, format, outbox };
 }
 
@@ -725,5 +699,3 @@ export function decodeUtf8File(raw, file, makeError = (msg) => new StateError('I
   if (decoded.includes('\u0000')) fail();
   return decoded;
 }
-
-export const exitCodeOf = (err) => (err instanceof StateError || err instanceof UsageError ? err.exitCode : 1);

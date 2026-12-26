@@ -126,7 +126,6 @@ export function createRest({
     listWorkstreams: (query) => request('GET', '/sessions/workstreams', { query }),
     getSession: (id, { computerId } = {}) => request('GET', `/sessions/${enc(id)}`, { query: { computerId } }),
     getMessages: (id, query = { limit: 50 }) => request('GET', `/sessions/${enc(id)}/messages`, { query }),
-    getChildren: (id) => request('GET', `/sessions/${enc(id)}/children`),
     getComputers: () => request('GET', '/computers'),
     createWorkstream: (body) => request('POST', '/sessions/workstreams', { body }),
     postMessage,

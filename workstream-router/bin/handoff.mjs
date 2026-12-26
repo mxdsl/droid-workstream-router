@@ -1,23 +1,26 @@
 import { RestError, UNSAFE_CHAR_RE, redact } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, UsageError, decodeUtf8File, isProjectLocked, outboxEventPath,
+  FORMAT_VERSION, StateError, UsageError, decodeUtf8File, eqId, isPlainObject, isProjectLocked, outboxEventPath,
   readJsonOrNull, readOutboxRecord, scanSessionRecords, sessionPath, updateJson, withState,
 } from './state.mjs';
 import {
-  UUID_RE, buildMessage, buildReply, exitOf, runAttempt,
+  UUID_RE, buildMessage, buildReply, exitOf, makeReport, runAttempt,
 } from './delivery.mjs';
-import { D1_KEYS, HANDOFF_DATA_MAX_BYTES, liveHandoff, readSession, validateD1Value } from './receive.mjs';
+import {
+  D1_KEYS, HANDOFF_DATA_MAX_BYTES, HANDOFF_REF_RE, MAIN_EXTRA_KEYS,
+  liveHandoff, readSession, sendReply, validateD1Value, validateMainExtra,
+} from './receive.mjs';
 import { verifyModel } from './models.mjs';
 import {
   ASSIGN_UNTIL_MS, MESSAGE_FILE_RULE, OCCUPYING, OPEN_HANDOFF_STATES, REJECTED, WAIT_BRIEF,
   appendQBlock, applyEv, assertNoOpenMainHandoff, assertNotOccupied, bodyTextOf, checkHomePresence, cleanProjectName,
-  cleanTitle, predecessorReleaseEvOf, predecessorReleaseOk, eqId, fail,
+  cleanTitle, predecessorReleaseEvOf, predecessorReleaseOk, fail,
   findRole, findSeat, findSlot, hasLocalArchiveEvidence, isArchiveFinal,
   isDecisiveReply, isEventHeldForSeat, isMainSwitchUnconfirmed,
-  isPlainObject, keyOf, listHostWorkstreams, lockMain, lockProj, mainAsSeat, mainSwitchBlockers,
-  makeSlotEv, maybeCompleteMainHandoffs, openHandoffOf, openProjects, putBy, putEv, putRole, putSlot,
+  keyOf, listHostWorkstreams, lockMain, lockProj, mainAsSeat, mainSwitchBlockers,
+  makeSlotEv, maybeCompleteMainHandoffs, openHandoffOf, openProjects, planned, putBy, putEv, putRole, putSlot,
   readConfig, readProject, readSessionInfo, releaseEndMs, requireMain, saveSlot,
-  scanProjects, sendPlannedMainEvent, sendStoredAck, slot8Of, stateOf, stripCopyOf, writeProj,
+  scanProjects, sendPlannedMainEvent, slot8Of, stateOf, stripCopyOf, writeProj,
 } from './project.mjs';
 
 const SEARCH_BUDGET_MS = 20000;
@@ -27,16 +30,13 @@ const ARCHIVE_LIMIT_MS = 60 * 60 * 1000;
 const LIST_RETAIN_MS = 7 * 24 * 60 * 60 * 1000;
 const REBUILD_STATES = new Set(['ASSIGNING', 'RELEASING', 'MODEL', 'MODEL_FAILED']);
 const EARLY_HANDOFF_STATES = new Set(['STARTING', 'UNCLEAR', 'MODEL']);
-const MAIN_EXTRA_KEYS = ['project_rules', 'user_questions', 'approvals'];
 const MAIN_D1_KEYS = [...D1_KEYS, ...MAIN_EXTRA_KEYS];
-const MAIN_FIELD_BAD_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]|\p{Cs}/u;
 const MAX_MAIN_ACTIVE_SEATS = 200;
 const PROBE_UUID = ['00000000', '0000', '4000', '8000', '000000000000'].join('-');
 const HANDOFF_MARKER_RE = /\[wsr:[0-9a-f]{8}\//i;
 const UNSAFE_CHAR_SINGLE = new RegExp(`^(?:${UNSAFE_CHAR_RE.source})$`, 'u');
 const LONE_SURROGATE_RE = /\p{Cs}/gu;
-const HANDOFF_REF_RE = /^handoff=(\S+)\s+seq=([1-9]\d*)$/;
-const GRAPHEME_SEG = new Intl.Segmenter('en', { granularity: 'grapheme' });
+let graphemeSeg;
 
 export const handoffForEv = (p, ev) => ((ev.typ === 'HANDOFF' || ev.typ === 'HANDOFF_DATA') && ev.handoffId
   ? (p?.handoffs ?? []).find((h) => eqId(h.handoffId, ev.handoffId)) ?? null : null);
@@ -116,7 +116,7 @@ function makeHandoffOkEv(u, ownId, eventId, now, key) {
 function trunc300(str) {
   if (Buffer.byteLength(str, 'utf8') <= 300) return str;
   let out = '', bytes = 0;
-  for (const { segment } of GRAPHEME_SEG.segment(str)) {
+  for (const { segment } of (graphemeSeg ??= new Intl.Segmenter('en', { granularity: 'grapheme' })).segment(str)) {
     const b = Buffer.byteLength(segment, 'utf8');
     if (bytes + b > 297) break;
     out += segment; bytes += b;
@@ -124,8 +124,6 @@ function trunc300(str) {
   return `${out}…`;
 }
 
-const validateMainExtraValue = (k, v) => typeof v === 'string' && v.trim().length > 0
-  && Buffer.byteLength(v, 'utf8') <= (k === 'project_rules' ? 8000 : 4000) && !MAIN_FIELD_BAD_RE.test(v);
 export const cleanSeatName = (seat, key) => cleanProjectName(redact(seat.name, key).replace(LONE_SURROGATE_RE, ' '), seat.roleId);
 
 export async function validateHandoffFile(filePath, d, key, { strict = false, main = false } = {}) {
@@ -144,7 +142,7 @@ export async function validateHandoffFile(filePath, d, key, { strict = false, ma
   const keys = main ? MAIN_D1_KEYS : D1_KEYS;
   for (const k of keys) if (!Object.prototype.hasOwnProperty.call(obj, k)) bad(k);
   for (const k of Object.keys(obj)) if (!keys.includes(k)) bad(k);
-  const validVal = (k, v) => (D1_KEYS.includes(k) ? validateD1Value(k, v) : validateMainExtraValue(k, v));
+  const validVal = (k, v) => (D1_KEYS.includes(k) ? validateD1Value(k, v) : validateMainExtra(k, v));
   const rec = Object.fromEntries(keys.map((k) => {
     const raw = typeof obj[k] === 'string' ? obj[k] : null;
     const v = main ? raw : (raw !== null ? redact(raw, key) : null);
@@ -194,8 +192,7 @@ export function buildHandoffData(d1Rec, p, s, handoffId, seq, toId, key, { main 
   while (kept.length > 0 && Buffer.byteLength(text, 'utf8') > HANDOFF_DATA_MAX_BYTES) {
     kept.pop(); over += 1; record = mk(); text = handoffDataText(handoffId, seq, record);
   }
-  const bytes = Buffer.byteLength(text, 'utf8');
-  return { ok: bytes <= HANDOFF_DATA_MAX_BYTES, record, text, bytes };
+  return { ok: Buffer.byteLength(text, 'utf8') <= HANDOFF_DATA_MAX_BYTES, record, text };
 }
 
 function expireHandoffsInProj(p, nowMs) {
@@ -479,7 +476,7 @@ function checkMainHandoffNew(p, opts, resolvedModel, handoffRecord, key) {
     fail('TOO_MANY_SEATS', `the project has ${activeSeats.length} active seats; a main handoff supports at most ${MAX_MAIN_ACTIVE_SEATS}`);
   }
   const probeSeq = openH ? openH.seq : (p.main?.handoffSeq ?? 0) + 1;
-  assertMainHandoffSize(handoffRecord, p, probeSeq, key, UsageError);
+  assertMainHandoffSize(handoffRecord, p, probeSeq, key);
   return { model, openH };
 }
 
@@ -491,7 +488,7 @@ async function prepareHandoffNew(ctx, ownId) {
   let seat, model;
   if (isMain) {
     seat = mainAsSeat(proj);
-    ({ model } = checkMainHandoffNew(proj, ctx.opts, ctx.model, ctx.handoffRecord, keyOf(ctx.deps), UsageError));
+    ({ model } = checkMainHandoffNew(proj, ctx.opts, ctx.model, ctx.handoffRecord, keyOf(ctx.deps)));
   } else {
     assertNoOpenMainHandoff(proj);
     seat = findSeat(proj, ctx.opts.seat);
@@ -499,17 +496,17 @@ async function prepareHandoffNew(ctx, ownId) {
   }
   ctx.rest.preflight();
   if (!ctx.opts.dry) await maintainDueHandoffs(ctx);
-  return { proj, seat, model, isMain, UsageError };
+  return { proj, seat, model, isMain };
 }
 
 async function runHandoffNew(ctx, key) {
-  const { opts, rest, deps: d, handoff: { proj, seat: preSeat, isMain = false, UsageError }, handoffRecord } = ctx;
+  const { opts, rest, deps: d, handoff: { proj, seat: preSeat, isMain = false }, handoffRecord } = ctx;
   const phase1 = await lockMain(ctx, proj.projectId, async (sdir, rawP) => {
     const exp = expireHandoffsInProj(rawP, d.now().getTime());
     let p = exp.proj, seat = isMain ? mainAsSeat(p) : findSlot(p, preSeat.roleId);
     let checked;
     try {
-      if (isMain) checked = checkMainHandoffNew(p, opts, ctx.model, handoffRecord, key, UsageError);
+      if (isMain) checked = checkMainHandoffNew(p, opts, ctx.model, handoffRecord, key);
       else { assertNoOpenMainHandoff(p); checked = checkHandoffNew(p, seat, opts, ctx.model); }
     } catch (err) { if (exp.changed) await writeProj(sdir, p, d); throw err; }
     const { model, openH } = checked, lines = [];
@@ -526,7 +523,7 @@ async function runHandoffNew(ctx, key) {
       const hosts = [...new Set(searchList.map((h) => h.startHost))];
       const hitsById = new Map();
       for (const host of hosts) {
-        const res = await listHostWorkstreams(rest, host, { strict: true, budgetMs: SEARCH_BUDGET_MS, now: d.now, rethrowAuth: true });
+        const res = await listHostWorkstreams(rest, host, { strict: true, budgetMs: SEARCH_BUDGET_MS, now: d.now });
         if (!res.complete) fail('UNCLEAR', 'Search incomplete; start remains unclear', 3);
         for (const h of searchList.filter((x) => x.startHost === host)) {
           const marker = markerOf(h), seen = new Set(), hits = [];
@@ -937,7 +934,7 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
   });
   if (res.kind === 'none') return null;
   if (res.kind === 'nack') {
-    await sendStoredAck(rest, msg.from, buildReply({ typ: 'NACK', ref: msg.eventId, from: ownId, target: msg.from, reason: res.reason }), err);
+    await sendReply(rest, msg.from, buildReply({ typ: 'NACK', ref: msg.eventId, from: ownId, target: msg.from, reason: res.reason }), true, err);
     out(safeText(`receive: NACK(${res.reason}) e=${msg.eventId}`));
     return { exit: 1, consumed: false };
   }
@@ -949,7 +946,7 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
     const id8 = res.handoffId.slice(0, 8).toLowerCase();
     out(`handoff ${id8}: switched; session ${res.to} is now the main. Tell the user to continue in that session. Decide nothing more for this project and run no main commands; keep running wsr receive for router messages. Run wsr archive-self only after the router says the main change is complete.`);
   }
-  const ackSent = await sendStoredAck(rest, msg.from, ack, err);
+  const ackSent = await sendReply(rest, msg.from, ack, true, err);
   if (res.switched && res.isMain && res.takeId) await sendPlannedMainEvent(ctx, msg.projectId, res.takeId);
   return { exit: Math.max(ackSent ? 0 : 1, res.predRelLine ? exitOf(res.predRelLine) : 0, ...(res.failed ?? []).map(exitOf)), consumed: ackSent };
 }
@@ -1040,7 +1037,7 @@ export async function processSuccessorHandoffs(ctx, push) {
       if (await isMainReservationCompleted(sdir, id, u, d)) continue;
       if (u?.phase !== 'CONFIRMED' || !eqId((u.ok ?? []).at(-1), lastId) || (await readJsonOrNull(d.fs, outboxEventPath(sdir, lastId, d))) !== null) continue;
       const ev = await runAttempt(sdir, makeHandoffOkEv(u, id, lastId, d.now(), key), ctx.rest, d, { holdReports: ctx.holdReports });
-      if (ev.endState) push?.([{ eventId: ev.eventId, typ: ev.typ, target: ev.target, endState: ev.endState, exit: exitOf(ev), deadlineAt: ev.deadlineAt }]);
+      if (ev.endState) push?.([makeReport(ev)]);
     }
   });
 }
@@ -1081,7 +1078,7 @@ function isArchiveCheckDue(p, h, hostComputerId, nowMs) {
 
 export async function findArchiveCheckCandidates(ctx) {
   const d = ctx.deps;
-  const cfg = ctx.cfg !== undefined ? ctx.cfg : await readConfig(ctx.dir, d);
+  const cfg = ctx.cfg;
   const hostId = cfg?.hostComputerId;
   if (!hostId) return [];
   const nowMs = d.now().getTime(), out = [];
@@ -1208,14 +1205,14 @@ const hasReadyMainCompletion = (p, hostId) => Boolean(p && p.status !== 'CLOSED'
   && (p.handoffs ?? []).some((h) => h.kind === 'main' && h.state === 'SWITCHED' && !h.completedAt && mainSwitchBlockers(p, h.from).length === 0));
 
 export async function hasPendingMainCompletions(ctx) {
-  const d = ctx.deps, cfg = ctx.cfg !== undefined ? ctx.cfg : await readConfig(ctx.dir, d);
+  const d = ctx.deps, cfg = ctx.cfg;
   const hostId = cfg?.hostComputerId;
   if (!hostId) return false;
   return (await openProjects(ctx.dir, d)).some((p) => hasReadyMainCompletion(p, hostId));
 }
 
 export async function processMainCompletions(ctx) {
-  const d = ctx.deps, cfg = ctx.cfg !== undefined ? ctx.cfg : await readConfig(ctx.dir, d);
+  const d = ctx.deps, cfg = ctx.cfg;
   const hostId = cfg?.hostComputerId;
   if (!hostId) return false;
   const pids = (await openProjects(ctx.dir, d)).filter((p) => hasReadyMainCompletion(p, hostId)).map((p) => p.projectId);
@@ -1233,32 +1230,9 @@ export async function processMainCompletions(ctx) {
   return anyChanged;
 }
 
-export async function handoffStartCommand(ctx, { ownId, handoffRecord, key, dry = false }) {
-  const handoff = await prepareHandoffStart({ ...ctx, handoffRecord }, ownId, { key });
-  return { dry, ...handoff, commit: dry ? null : () => runHandoffStart({ ...ctx, handoff, handoffRecord }, key) };
-}
-
-export async function handoffMainSwitchCommand(ctx, { ownId, key, dry = false }) {
-  const handoff = await prepareHandoffMainSwitch(ctx, ownId);
-  return { dry, ...handoff, commit: dry ? null : () => runHandoffMainSwitch({ ...ctx, handoff }, key) };
-}
-
-export async function handoffAskCommand(ctx, { ownId, key, dry = false }) {
-  const handoff = await prepareHandoffAsk(ctx, ownId);
-  return { dry, ...handoff, commit: dry ? null : () => runHandoffAsk({ ...ctx, handoff }, key) };
-}
-
-export async function handoffNewCommand(ctx, { ownId, model, handoffRecord, key, dry = false }) {
-  const handoff = await prepareHandoffNew({ ...ctx, model, handoffRecord }, ownId);
-  return { dry, ...handoff, commit: dry ? null : () => runHandoffNew({ ...ctx, model, handoffRecord, handoff }, key) };
-}
-
-export async function handoffAbortCommand(ctx, { ownId, key, dry = false }) {
-  const handoff = await prepareHandoffAbort(ctx, ownId);
-  return { dry, ...handoff, commit: dry ? null : () => runHandoffAbort({ ...ctx, handoff }, key) };
-}
-
-export async function handoffConfirmCommand(ctx, { ownId, key, dry = false }) {
-  const handoffConfirm = await prepareHandoffConfirm(ctx, ownId);
-  return { dry, ...handoffConfirm, commit: dry ? null : () => runHandoffConfirm({ ...ctx, handoffConfirm }, key) };
-}
+export const handoffStartCommand = planned('handoff', prepareHandoffStart, runHandoffStart);
+export const handoffMainSwitchCommand = planned('handoff', prepareHandoffMainSwitch, runHandoffMainSwitch);
+export const handoffAskCommand = planned('handoff', prepareHandoffAsk, runHandoffAsk);
+export const handoffNewCommand = planned('handoff', prepareHandoffNew, runHandoffNew);
+export const handoffAbortCommand = planned('handoff', prepareHandoffAbort, runHandoffAbort);
+export const handoffConfirmCommand = planned('handoffConfirm', prepareHandoffConfirm, runHandoffConfirm);
