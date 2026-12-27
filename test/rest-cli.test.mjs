@@ -181,6 +181,34 @@ test('rest endpoints', async () => {
   );
 });
 
+test('base URL: path prefixes work; a query, a fragment or credentials end with BAD_BASE and never show the address', async () => {
+  await withTempHome(async (tmp) => {
+    for (const [base, prefix] of [
+      ['https://proxy.example.invalid', ''],
+      ['https://proxy.example.invalid:8443/team/factory/', '/team/factory'],
+    ]) {
+      const { fetch, calls } = makeFakeFetch(() => ({ status: 200, json: {} }));
+      await createRest({ fetch, env: { FACTORY_API_KEY: FAKE_KEY, FACTORY_API_BASE_URL: base } }).getComputers();
+      assert.equal(calls[0].path, `${prefix}/api/v0/computers`, base);
+    }
+    for (const bad of [
+      'https://proxy.example.invalid/base?tenant=marker',
+      'https://proxy.example.invalid/base?',
+      'https://proxy.example.invalid/base#marker',
+      'https://proxy.example.invalid/base#',
+      'https://marker:marker@proxy.example.invalid/base',
+      'https://marker@proxy.example.invalid',
+      'https://:marker@proxy.example.invalid',
+    ]) {
+      const e = makeEnv(tmp, { env: { FACTORY_API_BASE_URL: bad } });
+      assert.equal(await runCli(['list'], e.deps), EXIT.USAGE, bad);
+      assert.equal(e.calls.length, 0, bad);
+      assert.match(e.err.join('\n'), /^BAD_BASE: /, bad);
+      assert.doesNotMatch([...e.out, ...e.err].join('\n'), /marker|proxy\.example/, bad);
+    }
+  });
+});
+
 test('F26 fallback', async () => {
   for (const status of [400, 403, 404, 405, 501]) {
     const { fetch, calls } = makeFakeFetch({

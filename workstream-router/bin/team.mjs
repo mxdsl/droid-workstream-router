@@ -215,6 +215,10 @@ async function runTeamAdd(ctx, key) {
           s = { ...s, state: 'MODEL', modelAt: d.now().toISOString(), sessionId: r.data.sessionId, hostComputerId: hostId };
         } else s = { ...s, state: 'UNCLEAR' };
       } catch (err) {
+        if (err instanceof RestError && (err.code === 'NO_KEY' || err.code === 'AUTH')) {
+          await saveSlot(sdir, p, { ...s, state: 'DISCARDED', reason: 'ABORTED' }, d);
+          throw err;
+        }
         const rejected = err instanceof RestError && err.code === 'HTTP' && (err.status === 400 || err.status === 403);
         s = rejected ? { ...s, state: 'DISCARDED', reason: 'START_REFUSED' } : { ...s, state: 'UNCLEAR' };
       }

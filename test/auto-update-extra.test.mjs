@@ -1281,6 +1281,51 @@ updaterTest('z: darwin install uses a stable node path resolving to the same fil
   });
 });
 
+test('aa2: enable and disable leave a broken or unreadable config.json alone and name the reason; disable still works without the file', async () => {
+  const { enable, disable } = await import(UPDATER_MODULE_URL.href);
+  await withTempDir('wsr-extra-aa2-', async (home) => {
+    const configPath = path.join(home, UPDATER_DIR_NAME, 'config.json');
+    const deps = {
+      home, platform: process.platform === 'win32' ? 'win32' : 'darwin', now: () => new Date(), env: { PATH: '' },
+      execFile: async () => { throw new Error('unexpected process call'); },
+      selfPath: path.join(home, 'auto-update.mjs'), nodePath: process.execPath, uid: 501,
+    };
+    const custom = '{ "enabled": true, "windowStart": "08:00", "windowEnd": "10:00" }';
+    for (const [name, run] of [['enable', enable], ['disable', disable]]) {
+      for (const [content, reason] of [
+        [`${custom}x`, 'config.json is not valid JSON'],
+        ['[]\n', 'config.json is not a valid JSON object'],
+      ]) {
+        await writeText(configPath, content);
+        const res = await captureStderr(() => run(deps));
+        assert.equal(res.result, 1, `${name} ${content}`);
+        assert.equal(res.stderr, `auto-update: ${name} failed: ${reason}\n`);
+        assert.equal(await fsp.readFile(configPath, 'utf8'), content);
+      }
+
+      await writeText(configPath, custom);
+      const origReadFile = fs.promises.readFile;
+      fs.promises.readFile = async (p, ...rest) => {
+        if (p === configPath) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return origReadFile(p, ...rest);
+      };
+      syncBuiltinESMExports();
+      let res;
+      try { res = await captureStderr(() => run(deps)); } finally {
+        fs.promises.readFile = origReadFile;
+        syncBuiltinESMExports();
+      }
+      assert.equal(res.result, 1, `${name} EACCES`);
+      assert.equal(res.stderr, `auto-update: ${name} failed: config.json cannot be read (EACCES)\n`);
+      assert.equal(await fsp.readFile(configPath, 'utf8'), custom);
+    }
+
+    await fsp.rm(configPath);
+    assert.equal(await disable(deps), 0);
+    assert.equal(JSON.parse(await fsp.readFile(configPath, 'utf8')).enabled, false);
+  });
+});
+
 test('aa: enable after disable keeps custom window, rejects missing or invalid config without writes, and makes no process calls', async () => {
   const { enable, disable } = await import(UPDATER_MODULE_URL.href);
   assert.equal(typeof enable, 'function', 'enable must be exported');

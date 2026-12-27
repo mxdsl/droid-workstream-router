@@ -1659,6 +1659,24 @@ test('Local program lookup: Windows and POSIX pick the first matching absolute P
   assert.equal(ePosix2.execCalls[0].cmd, '/second/droid');
 });
 
+test('Local program lookup: one outer pair of double quotes is removed from a PATH entry, on Windows only', async () => {
+  const lookup = (platform, PATH, file) => findProgram({
+    platform,
+    env: { PATH },
+    fs: {
+      stat: async (p) => (p === file ? { isFile: () => true } : Promise.reject(enoent(p))),
+      access: async () => undefined,
+    },
+  });
+  const exe = 'C:\\Program Files\\Droid\\droid.exe';
+  assert.equal(await lookup('win32', 'C:\\missing;"C:\\Program Files\\Droid"', exe), exe);
+  assert.equal(await lookup('win32', '"C:\\Program Files\\Droid\\"', exe), exe);
+  for (const bad of ['"C:\\Program Files\\Droid', 'C:\\Program Files\\Droid"', '""C:\\Program Files\\Droid""', '"', '""', '"bin"']) {
+    assert.equal(await lookup('win32', bad, exe), null, bad);
+  }
+  assert.equal(await lookup('linux', '"/opt/droid"', '/opt/droid/droid'), null);
+});
+
 test('Local program lookup: empty and relative PATH entries are ignored and never stat-checked', async () => {
   const targetId = uid(802), model = 'claude-opus-5-5';
   for (const [platform, pathVal] of [
@@ -1731,11 +1749,11 @@ test('Local program lookup: Windows matches PATH case-insensitively and uses the
   assertLookupFailed(await runCli(['model', 'set', targetId, model, '--force'], ePosixCase.deps), ePosixCase, 'posix-exact-key');
 });
 
-test('Local program lookup: Windows rejects drive-less, drive-relative, and quoted entries and accepts drive and UNC paths', async () => {
+test('Local program lookup: Windows rejects drive-less, drive-relative, and badly quoted entries and accepts drive, UNC, and quoted paths', async () => {
   const targetId = uid(804), model = 'claude-opus-5-5';
 
   // Ignored entries even when fake fs accepts everything
-  for (const badPath of ['\\bin', '/bin', 'C:bin', '"C:\\bin"', '\\bin;/bin;C:bin;"C:\\bin"']) {
+  for (const badPath of ['\\bin', '/bin', 'C:bin', '"C:\\bin', '"\\bin"', '"C:bin"', '\\bin;/bin;C:bin;"C:\\bin;"C:bin"']) {
     const statCalls = [];
     const e = makeLookupEnv({
       platform: 'win32',
@@ -1751,6 +1769,7 @@ test('Local program lookup: Windows rejects drive-less, drive-relative, and quot
   for (const [entry, expected] of [
     ['C:\\bin', 'C:\\bin\\droid.exe'],
     ['c:/bin', 'c:\\bin\\droid.exe'],
+    ['"C:\\bin"', 'C:\\bin\\droid.exe'],
     ['\\\\server\\share\\bin', '\\\\server\\share\\bin\\droid.exe'],
   ]) {
     const r = makeStandardRoutes(targetId, { answerModelId: model });

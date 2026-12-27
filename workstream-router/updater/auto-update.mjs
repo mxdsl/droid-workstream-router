@@ -364,7 +364,7 @@ async function readConfigObject(configPath) {
   try {
     raw = await fsp.readFile(configPath, 'utf8');
   } catch (err) {
-    return { status: err?.code === 'ENOENT' ? 'missing' : 'unreadable', data: null };
+    return { status: err?.code === 'ENOENT' ? 'missing' : 'unreadable', data: null, code: err?.code };
   }
   let parsed;
   try {
@@ -970,11 +970,13 @@ async function setEnabled(deps, enabled) {
   const cmdName = enabled ? 'enable' : 'disable';
   const res = await readConfigObject(configPath);
 
-  if (enabled && res.status !== 'ok') {
+  // Never write over a file that could not be read: that would lose the user's window.
+  if (res.status !== 'ok' && (enabled || res.status !== 'missing')) {
     let detail = 'config.json is not valid JSON';
     if (res.status === 'missing') detail = 'config.json is missing';
+    else if (res.status === 'unreadable') detail = `config.json cannot be read (${res.code ?? 'unknown error'})`;
     else if (res.status === 'not_object') detail = 'config.json is not a valid JSON object';
-    process.stderr.write(`auto-update: enable failed: ${detail}\n`);
+    process.stderr.write(`auto-update: ${cmdName} failed: ${detail}\n`);
     return 1;
   }
 
