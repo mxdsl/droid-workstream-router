@@ -20,6 +20,11 @@ section to `## v<version>`.
   instead of refusing with `HANDOFF_OPEN`. With `--dry`, it writes nothing.
 - Fixed: a completed main-handoff reservation whose switch already happened no longer blocks `wsr uninstall` or
   `wsr detach`.
+- Fixed: closing a project ends its open events as `FAILED(CLOSING)`. `wsr project close` lists them, and no later
+  command reports them or exits 4 because of them. A confirmation that arrives after the close is still recorded.
+- Fixed: work and answers left open in a project that was closed after its main was archived no longer stay in
+  `wsr status` for good.
+- Fixed: a missing API key no longer keeps `wsr tick` from closing a finished project.
 
 ## v2.12.0
 

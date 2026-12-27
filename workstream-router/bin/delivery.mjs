@@ -248,7 +248,9 @@ export function recordReply(event, reply, now, { allowLateAck = false } = {}) {
   const at = (now instanceof Date ? now : new Date(now)).toISOString();
   const log = [...(event.log ?? []), { at, typ, reason }];
   if (event.endState) {
-    if (allowLateAck && event.typ === 'MAIN_SWITCH' && typ === 'ACK') {
+    // Closing ends an event before the target answered, so a late ACK still proves it. A discarded handoff stays failed.
+    const endedByClose = event.endState === 'FAILED(CLOSING)' && !event.typ?.startsWith('HANDOFF');
+    if (typ === 'ACK' && (endedByClose || (allowLateAck && event.typ === 'MAIN_SWITCH'))) {
       return { ...event, state: 'DONE', endState: 'CONFIRMED', log };
     }
     return { ...event, log };

@@ -823,8 +823,12 @@ export async function runCli(argv, deps = {}) {
         throw new StateError(r.seats.length ? 'OPEN_SEATS' : 'OPEN_RELEASE', EXIT.REJECTED,
           r.seats.length ? 'Project has open seats' : 'Project has open releases');
       }
-      if (opts.json) outJson({ closed: true, projectId: r.projectId });
-      else out(`close: project "${safeText(r.name)}" closed`);
+      if (opts.json) {
+        outJson({ closed: true, projectId: r.projectId, ...(r.events?.length ? { events: r.events.map(jsonEvent) } : {}) });
+      } else {
+        out(`close: project "${safeText(r.name)}" closed`);
+        for (const ev of r.events ?? []) out(formatEventLine(ev, d.now(), d.sentIsSuccess));
+      }
     } else if (cmd === 'uninstall') {
       let r;
       try { r = await commitCommand(); } catch (err) { reportPartial(err?.reports, err); throw err; }

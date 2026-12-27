@@ -1,8 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_TIMEOUT_MS, RestError, redact } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, UsageError, assertMayWrite, assertNotLocked, eqId, isPlainObject,
-  isProjectLocked, isProjectOpen, mayEndDeadline, mayWrite, outboxEventPath,
+  FORMAT_VERSION, StateError, UsageError, assertMayWrite, assertNotLocked, eqId, isClosedLeftover,
+  isPlainObject, isProjectLocked, isProjectOpen, mayEndDeadline, mayWrite, outboxEventPath,
   pathMod, readJsonOrNull, sessionPath, updateJson, withState,
 } from './state.mjs';
 import {
@@ -435,12 +435,15 @@ export function selectSlotDue(entries, now, budget, { unlimitedPid } = {}) {
   const nowMs = now.getTime();
   const open = entries.filter((it) => !it.ev.endState), byEv = new Map(open.map((it) => [it.ev, it]));
   const untilDead = open.filter((it) => isHandoffUntilDue(it.h, it.ev, nowMs)), untilSet = new Set(untilDead.map((it) => it.ev));
-  const { deadlines: rawD, retries: rawR } = selectDue(open.filter((it) => !untilSet.has(it.ev)).map((it) => it.ev), now, { kind: 'slot' });
-  const deadSet = new Set([...untilSet, ...rawD.map((x) => x.ev)]);
+  const closedLeftovers = open.filter((it) => !untilSet.has(it.ev) && isClosedLeftover(it.p, it.ev));
+  const preDead = new Set([...untilSet, ...closedLeftovers.map((it) => it.ev)]);
+  const { deadlines: rawD, retries: rawR } = selectDue(open.filter((it) => !preDead.has(it.ev)).map((it) => it.ev), now, { kind: 'slot' });
+  const deadSet = new Set([...preDead, ...rawD.map((x) => x.ev)]);
   const firsts = open.filter((it) => !deadSet.has(it.ev)
     && mayWrite(it.p, it.ev) && isFirstSend(it.ev, it.seat, it.h, nowMs));
   const deadlines = [
     ...untilDead.map((it) => ({ ...it, dec: { action: 'finalize', endState: 'FAILED(DEADLINE)' } })),
+    ...closedLeftovers.map((it) => ({ ...it, dec: { action: 'finalize', endState: 'FAILED(CLOSING)' } })),
     ...rawD.filter(({ ev }) => mayEndDeadline(byEv.get(ev).p, ev)).map(({ ev, dec }) => ({ ...byEv.get(ev), dec })),
   ];
   let rem = Math.max(0, budget);
@@ -572,6 +575,10 @@ export async function processDueSlots(ctx) {
           const cur = await load(sdir, it, true);
           if (!cur) continue;
           if (isHandoffUntilDue(cur.h, cur.ev, d.now().getTime())) { await finishUntil(sdir, cur); continue; }
+          if (isClosedLeftover(cur.p, cur.ev)) {
+            await saveRole(sdir, cur.p, putEv(cur.s, { ...cur.ev, state: 'DONE', endState: 'FAILED(CLOSING)' }), d);
+            continue;
+          }
           if (!mayEndDeadline(cur.p, cur.ev)) continue;
           const dec = decide(cur.ev, d.now(), { kind: 'slot' });
           if (dec.action === 'history' || dec.action === 'finalize') await finish(sdir, cur, dec);
