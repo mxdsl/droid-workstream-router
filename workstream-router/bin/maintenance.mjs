@@ -24,7 +24,7 @@ import {
 export const TICK_BUDGET_MS = 20000;
 
 export async function takeAllHeldLocked(sdir, ctx) {
-  const uCtx = { ...ctx, cmd: 'uninstall' };
+  const uCtx = { ...ctx, cmd: 'uninstall', takeAll: true };
   const out = await takeHeldReportsLocked(sdir, uCtx);
   try {
     return [...out, ...await takeHeldSlotReportsLocked(sdir, uCtx)];
@@ -76,9 +76,7 @@ export async function runPreCommandMaintenance(
         ctx.outbox = await scanOutbox(dir, d);
       }
       if (cmd === 'uninstall') {
-        // A report saved since the command's first read must not wait: there may be no next command.
         let cur = await scanOutbox(dir, d);
-        reports.push(...await takeHeldReports({ ...ctx, outbox: cur }));
         let due = selectDue(await filterUnblockedOutbox(dir, cur, d), d.now(), { checkProjectId: true });
         const dueAtStart = due.deadlines.length + due.firsts.length + due.retries.length;
         const maxPasses = Math.ceil(dueAtStart / MAX_DUE_RETRIES) + 1;
@@ -98,7 +96,6 @@ export async function runPreCommandMaintenance(
           due = selectDue(await filterUnblockedOutbox(dir, cur, d), d.now(), { checkProjectId: true });
         }
         ctx.outboxRetriesUsed = outboxRetriesUsed;
-        reports.push(...await takeHeldSlotReports(ctx));
         try {
           const r2 = await d.processDueSlots(ctx);
           if (Array.isArray(r2)) reports.push(...r2);

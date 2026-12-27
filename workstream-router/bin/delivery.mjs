@@ -239,7 +239,7 @@ export async function checkHistory(rest, event) {
   return 'UNVERIFIABLE';
 }
 
-export function recordReply(event, reply, now, { allowLateAck = false } = {}) {
+export function recordReply(event, reply, now, { allowLateAck = false, clearPending = false } = {}) {
   const { typ, reason = null } = reply ?? {};
   if (typ !== 'ACK' && typ !== 'NACK') throw new TypeError('reply typ must be ACK or NACK');
   if (typ === 'NACK' ? (typeof reason !== 'string' || !REASON_RE.test(reason)) : (reason !== null && (typeof reason !== 'string' || !REASON_RE.test(reason)))) {
@@ -247,21 +247,28 @@ export function recordReply(event, reply, now, { allowLateAck = false } = {}) {
   }
   const at = (now instanceof Date ? now : new Date(now)).toISOString();
   const log = [...(event.log ?? []), { at, typ, reason }];
-  if (event.endState) {
-    if (allowLateAck && event.typ === 'MAIN_SWITCH' && typ === 'ACK') {
-      return { ...event, state: 'DONE', endState: 'CONFIRMED', log };
-    }
-    return { ...event, log };
+  let base = event;
+  if (clearPending && Object.hasOwn(event, 'reportPending')) {
+    const { reportPending: _rp, ...rest } = event;
+    base = rest;
   }
-  if (typ === 'ACK') return { ...event, state: 'DONE', endState: 'CONFIRMED', log };
-  if (reason === 'DAMAGED') return { ...event, log };
-  return { ...event, state: 'DONE', endState: `FAILED(REJECTED:${reason})`, log };
+  if (base.endState) {
+    if (allowLateAck && base.typ === 'MAIN_SWITCH' && typ === 'ACK') {
+      return { ...base, state: 'DONE', endState: 'CONFIRMED', log };
+    }
+    return { ...base, log };
+  }
+  if (typ === 'ACK') return { ...base, state: 'DONE', endState: 'CONFIRMED', log };
+  if (reason === 'DAMAGED') return { ...base, log };
+  return { ...base, state: 'DONE', endState: `FAILED(REJECTED:${reason})`, log };
 }
 
-export async function applyReply(dir, eventId, reply, deps) {
+export async function applyReply(dir, eventId, reply, deps, { reader = null } = {}) {
   const cur = await readOutboxRecord(dir, eventId, deps);
   if (cur === null) return null;
-  const next = recordReply(cur, reply, deps.now());
+  const owner = outboxOwnerOf(cur);
+  const clearPending = Boolean(cur.reportPending && owner && typeof reader === 'string' && reader && eqId(owner, reader));
+  const next = recordReply(cur, reply, deps.now(), { clearPending });
   await writeJsonAtomic(outboxEventPath(dir, eventId, deps), next, deps);
   return next;
 }
@@ -322,11 +329,11 @@ function graceOverAtMs(ev) {
 
 export function reportDecision(ev, ownerId, ctx, now = ctx?.deps?.now?.()) {
   if (ctx?.holdReports) return { report: false, foreign: false, sentBy: null };
-  if (ctx?.cmd === 'uninstall') return { report: true, foreign: false, sentBy: null };
+  if (ctx?.takeAll) return { report: true, foreign: false, sentBy: null };
   const owner = typeof ownerId === 'string' && ownerId && ownerId !== '-' ? ownerId : null;
   const reader = typeof ctx?.ownId === 'string' ? ctx.ownId : '';
   if (!owner || (reader && eqId(owner, reader))) return { report: true, foreign: false, sentBy: null };
-  if (toMs(now) >= graceOverAtMs(ev)) {
+  if (ctx?.cmd !== 'uninstall' && toMs(now) >= graceOverAtMs(ev)) {
     return { report: true, foreign: true, sentBy: outboxOwnerOf(ev) ?? owner };
   }
   return { report: false, foreign: true, sentBy: null };

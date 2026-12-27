@@ -475,7 +475,12 @@ export async function runCli(argv, deps = {}) {
       }
     } else if (cmd === 'uninstall') {
       ctx.pluginId = await installedPluginId(dir, d);
-      const uPlan = await uninstallCommand(ctx, { dry: opts.dry, takeHeld: (sdir) => takeAllHeldLocked(sdir, ctx) });
+      const uPlan = await uninstallCommand(ctx, {
+        dry: opts.dry,
+        takeHeld: async (sdir) => {
+          for (const rep of await takeAllHeldLocked(sdir, ctx)) reportLine(formatEventLine(rep, d.now(), d.sentIsSuccess));
+        },
+      });
       if (uPlan.blockers.blocked) rejectUninstall(uPlan.blockers);
       if (!uPlan.program) {
         d.err(errLine('uninstall: droid program not found in PATH')); return EXIT.FAIL;
@@ -824,7 +829,6 @@ export async function runCli(argv, deps = {}) {
       let r;
       try { r = await commitCommand(); } catch (err) { reportPartial(err?.reports, err); throw err; }
       if (r.blocked) rejectUninstall(r.blockers);
-      for (const rep of r.heldReports ?? []) reportLine(formatEventLine(rep, d.now(), d.sentIsSuccess));
       emitLines(r.stdout, (l) => reportLine(safeText(l)));
       emitLines(r.stderr, (l) => d.err(errLine(l)));
       cmdExit = r.ok ? EXIT.OK : EXIT.FAIL;

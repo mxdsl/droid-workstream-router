@@ -1730,3 +1730,562 @@ test('duplicate suppression matches event id and end state across different word
     assert.equal(afterRecv.endState, 'CONFIRMED');
   });
 });
+
+for (const otherKind of ['status', 'tick']) {
+  test(`late reply clears reportPending on outbox event ended by concurrent ${otherKind} after first scan`, { timeout: CASE_MS }, async () => {
+    await withTempHome(`wsr-sender-r3-outbox-${otherKind}-`, async (ws) => {
+      await seedBaseState(ws.stateDir);
+      const evId = uid(136);
+      const createdAt = new Date(T0 - 70 * MIN).toISOString();
+      const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+      const { filePath } = await writeOutboxEntry(ws.stateDir, {
+        eventId: evId,
+        projectId: '-',
+        from: SENDER,
+        targetId: TARGET,
+        targetName: 'Peer',
+        createdAt,
+        firstAttemptAt: createdAt,
+        deadlineAt,
+        state: 'OPEN',
+        endState: null,
+      });
+      const routes = {
+        [`GET ${msgsPath(TARGET)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+      };
+      const clock = { t: T0 };
+      const lateAck = buildReply({ typ: 'ACK', ref: evId, from: TARGET, target: SENDER });
+      let overlapped = false;
+
+      const rRecv = await runCmd(ws, ['receive', lateAck], {
+        session: SENDER,
+        clock,
+        routes,
+        extraDeps: {
+          processDue: async (ctx) => {
+            if (!overlapped) {
+              overlapped = true;
+              const otherArgv = otherKind === 'tick' ? ['tick'] : ['status'];
+              const otherSession = otherKind === 'tick' ? '' : FOREIGN;
+              await runCmd(ws, otherArgv, { session: otherSession, clock, routes });
+            }
+            return processDue(ctx);
+          },
+        },
+      });
+      assert.equal(overlapped, true);
+      assert.equal(rRecv.code, EXIT.UNPROVEN);
+      assert.deepEqual(rRecv.out, [`${evId} MSG to "Peer": UNVERIFIABLE`]);
+      assert.deepEqual(rRecv.err, []);
+
+      const saved = await readJson(filePath);
+      assert.equal(saved.endState, 'UNVERIFIABLE');
+      assert.equal(Object.hasOwn(saved, 'reportPending'), false);
+      assert.equal(saved.log.length, 1);
+      assert.equal(saved.log[0].typ, 'ACK');
+
+      const rNext = await runCmd(ws, ['status'], { session: SENDER, clock });
+      assert.equal(rNext.code, EXIT.OK);
+      assert.deepEqual(rNext.out, ['no open events']);
+    });
+  });
+
+  test(`late reply clears reportPending on project event ended by concurrent ${otherKind} after first scan`, { timeout: CASE_MS }, async () => {
+    await withTempHome(`wsr-sender-r3-project-${otherKind}-`, async (ws) => {
+      const createdAt = new Date(T0 - 70 * MIN).toISOString();
+      const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+      const { proj, projFile, mainId, childId, seatRoleId } = await createActiveProjectWithSeat({
+        stateDir: ws.stateDir,
+        mainId: OLD_MAIN,
+        childId: MEMBER,
+        withRequest: false,
+      });
+      const evId = uid(137);
+      proj.slots[0].events.push(makeSlotEvent(proj, {
+        eventId: evId,
+        typ: 'WORK',
+        roleId: seatRoleId,
+        targetId: childId,
+        targetName: 'Worker',
+        createdAt,
+        deadlineAt,
+      }));
+      await writeJson(projFile, proj);
+
+      const routes = {
+        [`GET ${msgsPath(childId)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+      };
+      const clock = { t: T0 };
+      const lateAck = buildReply({ typ: 'ACK', ref: evId, from: childId, target: mainId });
+      let overlapped = false;
+
+      const rRecv = await runCmd(ws, ['receive', lateAck], {
+        session: mainId,
+        clock,
+        routes,
+        extraDeps: {
+          processDueSlots: async (ctx) => {
+            if (!overlapped) {
+              overlapped = true;
+              const otherArgv = otherKind === 'tick' ? ['tick'] : ['status'];
+              const otherSession = otherKind === 'tick' ? '' : childId;
+              await runCmd(ws, otherArgv, { session: otherSession, clock, routes });
+            }
+            return processDueSlots(ctx);
+          },
+        },
+      });
+      assert.equal(overlapped, true);
+      assert.equal(rRecv.code, EXIT.UNPROVEN);
+      assert.deepEqual(rRecv.out, [`${evId} WORK to "Worker": UNVERIFIABLE`]);
+      assert.deepEqual(rRecv.err, []);
+
+      const savedEv = (await readJson(projFile)).slots[0].events[0];
+      assert.equal(savedEv.endState, 'UNVERIFIABLE');
+      assert.equal(Object.hasOwn(savedEv, 'reportPending'), false);
+      assert.equal(savedEv.log.length, 1);
+      assert.equal(savedEv.log[0].typ, 'ACK');
+
+      const rNext = await runCmd(ws, ['status'], { session: mainId, clock });
+      assert.equal(rNext.code, EXIT.OK);
+      assert.deepEqual(rNext.out, ['no open events']);
+    });
+  });
+}
+
+test('uninstall refused by a blocker appearing before the slot pass prints nothing and keeps held flags for owners', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-r3-uninst-before-slot-', async (ws) => {
+    const createdAt = new Date(T0 - 70 * MIN).toISOString();
+    const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+    const { proj, projFile, childId, seatRoleId } = await createActiveProjectWithSeat({
+      stateDir: ws.stateDir,
+      mainId: OLD_MAIN,
+      childId: MEMBER,
+      withRequest: false,
+    });
+    const slotEvId = uid(138);
+    const outboxEvId = uid(139);
+    proj.status = 'CLOSED';
+    proj.closedAt = new Date(T0 - MIN).toISOString();
+    proj.slots[0].events.push(makeSlotEvent(proj, {
+      eventId: slotEvId,
+      typ: 'WORK',
+      roleId: seatRoleId,
+      targetId: childId,
+      targetName: 'Worker',
+      createdAt,
+      deadlineAt,
+    }));
+    await writeJson(projFile, proj);
+
+    const { filePath: outboxFile } = await writeOutboxEntry(ws.stateDir, {
+      eventId: outboxEvId,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'Peer',
+      createdAt,
+      firstAttemptAt: null,
+      deadlineAt,
+      attempts: [],
+      state: 'OPEN',
+      endState: null,
+    });
+    const routes = {
+      [`GET ${msgsPath(childId)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+    };
+    const clock = { t: T0 };
+    let overlapped = false;
+
+    const r = await runCmd(ws, ['uninstall'], {
+      session: FOREIGN,
+      clock,
+      routes,
+      withFakeDroid: true,
+      updateCheck: installedRouter(ws.home),
+      extraDeps: {
+        processDue: async (ctx) => {
+          if (!overlapped) {
+            overlapped = true;
+            await runCmd(ws, ['tick'], { session: '', clock, routes });
+            await writeJson(path.join(ws.stateDir, 'sessions', `${OTHER}.json`), {
+              formatVersion: FORMAT_VERSION,
+              membership: {
+                projectId: uid(888),
+                roleId: uid(889),
+                mainSessionId: OLD_MAIN,
+                mainHost: COMP_MAIN,
+                projectName: 'ActiveMemberProj',
+              },
+              ledger: {},
+            });
+          }
+          return processDue(ctx);
+        },
+      },
+    });
+    assert.equal(overlapped, true);
+    assert.equal(r.code, EXIT.REJECTED);
+    assert.equal(r.execFileCalls.length, 0);
+    assert.equal(r.out.some((l) => l.includes(slotEvId) || l.includes(outboxEvId)), false);
+    assert.equal((await readJson(outboxFile)).reportPending, true);
+    assert.equal((await readJson(projFile)).slots[0].events[0].reportPending, true);
+
+    const rSender = await runCmd(ws, ['status'], { session: SENDER, clock });
+    assert.equal(rSender.code, EXIT.FAIL);
+    assert.deepEqual(rSender.out, [
+      `${outboxEvId} MSG to "Peer": FAILED(NOT_SENT)`,
+      'no open events',
+    ]);
+    assert.equal(Object.hasOwn(await readJson(outboxFile), 'reportPending'), false);
+
+    const rMain = await runCmd(ws, ['status'], { session: OLD_MAIN, clock });
+    assert.equal(rMain.code, EXIT.UNPROVEN);
+    assert.deepEqual(rMain.out, [
+      `${slotEvId} WORK to "Worker": UNVERIFIABLE`,
+      'no open events',
+    ]);
+    assert.equal(Object.hasOwn((await readJson(projFile)).slots[0].events[0], 'reportPending'), false);
+  });
+});
+
+test('uninstall refused by a blocker appearing before the outbox pass prints nothing and keeps held flags for owners', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-r3-uninst-before-outbox-', async (ws) => {
+    await seedBaseState(ws.stateDir);
+    const heldForeignId = uid(140);
+    const heldOwnId = uid(141);
+    const dueId = uid(142);
+    const createdAt = new Date(T0 - 70 * MIN).toISOString();
+    const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+
+    const { filePath: foreignFile } = await writeOutboxEntry(ws.stateDir, {
+      eventId: heldForeignId,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'ForeignPeer',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      state: 'DONE',
+      endState: 'FAILED(OFFLINE)',
+      reportPending: true,
+    });
+    const { filePath: ownFile } = await writeOutboxEntry(ws.stateDir, {
+      eventId: heldOwnId,
+      projectId: '-',
+      from: FOREIGN,
+      targetId: TARGET,
+      targetName: 'OwnPeer',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      state: 'DONE',
+      endState: 'FAILED(NO_ACCESS)',
+      reportPending: true,
+    });
+    const { filePath: dueFile } = await writeOutboxEntry(ws.stateDir, {
+      eventId: dueId,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'DuePeer',
+      createdAt,
+      firstAttemptAt: null,
+      deadlineAt,
+      attempts: [],
+      state: 'OPEN',
+      endState: null,
+    });
+    const clock = { t: T0 };
+    let blockerAdded = false;
+
+    const r = await runCmd(ws, ['uninstall'], {
+      session: FOREIGN,
+      clock,
+      withFakeDroid: true,
+      updateCheck: installedRouter(ws.home),
+      extraDeps: {
+        processDue: async (ctx) => {
+          if (!blockerAdded) {
+            blockerAdded = true;
+            await writeJson(path.join(ws.stateDir, 'sessions', `${OTHER}.json`), {
+              formatVersion: FORMAT_VERSION,
+              membership: {
+                projectId: uid(890),
+                roleId: uid(891),
+                mainSessionId: OLD_MAIN,
+                mainHost: COMP_MAIN,
+                projectName: 'BlockerProj',
+              },
+              ledger: {},
+            });
+          }
+          return processDue(ctx);
+        },
+      },
+    });
+    assert.equal(blockerAdded, true);
+    assert.equal(r.code, EXIT.REJECTED);
+    assert.equal(r.execFileCalls.length, 0);
+    assert.equal(
+      r.out.some((l) => l.includes(heldForeignId) || l.includes(heldOwnId) || l.includes(dueId)),
+      false,
+      `refused uninstall must print no event reports, got: ${JSON.stringify(r.out)}`,
+    );
+    assert.equal((await readJson(foreignFile)).reportPending, true);
+    assert.equal((await readJson(ownFile)).reportPending, true);
+    assert.equal((await readJson(dueFile)).endState, 'FAILED(NOT_SENT)');
+    assert.equal((await readJson(dueFile)).reportPending, true);
+
+    const rSender = await runCmd(ws, ['status'], { session: SENDER, clock });
+    assert.equal(rSender.code, EXIT.FAIL);
+    assert.deepEqual(rSender.out, [
+      `${heldForeignId} MSG to "ForeignPeer": FAILED(OFFLINE)`,
+      `${dueId} MSG to "DuePeer": FAILED(NOT_SENT)`,
+      'no open events',
+    ]);
+    assert.equal(Object.hasOwn(await readJson(foreignFile), 'reportPending'), false);
+    assert.equal(Object.hasOwn(await readJson(dueFile), 'reportPending'), false);
+
+    const rOwn = await runCmd(ws, ['status'], { session: FOREIGN, clock });
+    assert.equal(rOwn.code, EXIT.FAIL);
+    assert.deepEqual(rOwn.out, [
+      `${heldOwnId} MSG to "OwnPeer": FAILED(NO_ACCESS)`,
+      'no open events',
+    ]);
+    assert.equal(Object.hasOwn(await readJson(ownFile), 'reportPending'), false);
+  });
+});
+
+test('successful uninstall prints own, foreign, and over-24h results once each without suffix', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-r3-uninst-all-no-suffix-', async (ws) => {
+    await seedBaseState(ws.stateDir);
+    const ownId = uid(143);
+    const foreignId = uid(144);
+    const staleId = uid(145);
+    const recentCreated = new Date(T0 - 70 * MIN).toISOString();
+    const recentDeadline = new Date(T0 - 10 * MIN).toISOString();
+    const oldCreated = new Date(T0 - 2 * DAY - HOUR).toISOString();
+    const oldDeadline = new Date(T0 - 2 * DAY).toISOString();
+
+    const { filePath: ownFile } = await writeOutboxEntry(ws.stateDir, {
+      eventId: ownId,
+      projectId: '-',
+      from: FOREIGN,
+      targetId: TARGET,
+      targetName: 'OwnPeer',
+      createdAt: recentCreated,
+      firstAttemptAt: recentCreated,
+      deadlineAt: recentDeadline,
+      state: 'DONE',
+      endState: 'FAILED(OFFLINE)',
+      reportPending: true,
+    });
+    const { filePath: foreignFile } = await writeOutboxEntry(ws.stateDir, {
+      eventId: foreignId,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'ForeignPeer',
+      createdAt: recentCreated,
+      firstAttemptAt: null,
+      deadlineAt: recentDeadline,
+      attempts: [],
+      state: 'OPEN',
+      endState: null,
+    });
+    const { filePath: staleFile } = await writeOutboxEntry(ws.stateDir, {
+      eventId: staleId,
+      projectId: '-',
+      from: OLD_MAIN,
+      targetId: TARGET,
+      targetName: 'StalePeer',
+      createdAt: oldCreated,
+      firstAttemptAt: oldCreated,
+      deadlineAt: oldDeadline,
+      state: 'DONE',
+      endState: 'FAILED(NO_ACCESS)',
+      reportPending: true,
+    });
+
+    const r = await runCmd(ws, ['uninstall'], {
+      session: FOREIGN,
+      clock: { t: T0 },
+      withFakeDroid: true,
+      updateCheck: installedRouter(ws.home),
+    });
+    assert.equal(r.code, EXIT.OK);
+    assert.equal(r.out.filter((l) => l === `${ownId} MSG to "OwnPeer": FAILED(OFFLINE)`).length, 1);
+    assert.equal(r.out.filter((l) => l === `${foreignId} MSG to "ForeignPeer": FAILED(NOT_SENT)`).length, 1);
+    assert.equal(r.out.filter((l) => l === `${staleId} MSG to "StalePeer": FAILED(NO_ACCESS)`).length, 1);
+    assert.equal(r.out.some((l) => l.includes('sent by session')), false);
+    assert.equal(Object.hasOwn(await readJson(ownFile), 'reportPending'), false);
+    assert.equal(Object.hasOwn(await readJson(foreignFile), 'reportPending'), false);
+    assert.equal(Object.hasOwn(await readJson(staleFile), 'reportPending'), false);
+  });
+});
+
+test('uninstall prints held results before execFile starts in both text and --json modes', { timeout: CASE_MS }, async () => {
+  for (const asJson of [false, true]) {
+    await withTempHome(`wsr-sender-r3-uninst-before-exec-${asJson ? 'json' : 'text'}-`, async (ws) => {
+      const createdAt = new Date(T0 - 50 * MIN).toISOString();
+      const deadlineAt = new Date(T0 + 10 * MIN).toISOString();
+      const { proj, projFile, childId, seatRoleId } = await createActiveProjectWithSeat({
+        stateDir: ws.stateDir,
+        mainId: OLD_MAIN,
+        childId: MEMBER,
+        withRequest: false,
+      });
+      const slotEvId = uid(146);
+      const outboxEvId = uid(147);
+      proj.status = 'CLOSED';
+      proj.closedAt = new Date(T0 - 2 * MIN).toISOString();
+      proj.slots[0].events.push(makeSlotEvent(proj, {
+        eventId: slotEvId,
+        typ: 'WORK',
+        roleId: seatRoleId,
+        targetId: childId,
+        targetName: 'Worker',
+        createdAt,
+        deadlineAt,
+      }));
+      await writeJson(projFile, proj);
+
+      const { filePath: outboxFile } = await writeOutboxEntry(ws.stateDir, {
+        eventId: outboxEvId,
+        projectId: '-',
+        from: SENDER,
+        targetId: TARGET,
+        targetName: 'Peer',
+        createdAt,
+        firstAttemptAt: createdAt,
+        deadlineAt,
+        state: 'OPEN',
+        endState: null,
+      });
+      const routes = {
+        [`GET ${msgsPath(TARGET)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+        [`GET ${msgsPath(childId)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+      };
+      const clock = { t: T0 };
+      let overlapped = false;
+      const seenOut = [];
+      const seenErr = [];
+      let atExecOut = null;
+      let atExecErr = null;
+
+      const argv = asJson ? ['uninstall', '--json'] : ['uninstall'];
+      const r = await runCmd(ws, argv, {
+        session: FOREIGN,
+        clock,
+        routes,
+        withFakeDroid: true,
+        updateCheck: installedRouter(ws.home),
+        extraDeps: {
+          out: (l) => seenOut.push(l),
+          err: (l) => seenErr.push(l),
+          processDueSlots: async (ctx) => {
+            const res = await processDueSlots(ctx);
+            if (!overlapped) {
+              overlapped = true;
+              clock.t = T0 + 15 * MIN;
+              await runCmd(ws, ['tick'], { session: '', clock, routes });
+            }
+            return res;
+          },
+          execFile: async () => {
+            atExecOut = [...seenOut];
+            atExecErr = [...seenErr];
+            throw Object.assign(new Error('simulated stop during plugin removal'), { code: 'SIGTERM' });
+          },
+        },
+      });
+      assert.equal(overlapped, true);
+      assert.equal(r.code, EXIT.FAIL);
+      const outboxLine = `${outboxEvId} MSG to "Peer": UNVERIFIABLE`;
+      const slotLine = `${slotEvId} WORK to "Worker": UNVERIFIABLE`;
+      const beforeSink = asJson ? atExecErr : atExecOut;
+      const totalSink = asJson ? seenErr : seenOut;
+      assert.equal(beforeSink.filter((l) => l === outboxLine).length, 1, `expected outbox line before execFile, got: ${JSON.stringify(beforeSink)}`);
+      assert.equal(beforeSink.filter((l) => l === slotLine).length, 1, `expected slot line before execFile, got: ${JSON.stringify(beforeSink)}`);
+      assert.equal(totalSink.filter((l) => l === outboxLine).length, 1);
+      assert.equal(totalSink.filter((l) => l === slotLine).length, 1);
+      if (asJson) {
+        assert.equal(atExecOut.length, 0);
+        assert.deepEqual(JSON.parse(seenOut[0]), { uninstalled: false, exit: 'SIGTERM' });
+      }
+      assert.equal(Object.hasOwn(await readJson(outboxFile), 'reportPending'), false);
+      assert.equal(Object.hasOwn((await readJson(projFile)).slots[0].events[0], 'reportPending'), false);
+    });
+  }
+});
+
+test('uninstall failure halfway through taking held results prints already-saved ones once and skips execFile', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-r3-uninst-partial-take-', async (ws) => {
+    await seedBaseState(ws.stateDir);
+    const ev1Id = uid(148);
+    const ev2Id = uid(149);
+    const createdAt = new Date(T0 - 70 * MIN).toISOString();
+    const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+
+    const { filePath: f1 } = await writeOutboxEntry(ws.stateDir, {
+      eventId: ev1Id,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'PeerOne',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      state: 'DONE',
+      endState: 'FAILED(OFFLINE)',
+      reportPending: true,
+    });
+    const { filePath: f2 } = await writeOutboxEntry(ws.stateDir, {
+      eventId: ev2Id,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'PeerTwo',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      state: 'DONE',
+      endState: 'FAILED(NO_ACCESS)',
+      reportPending: true,
+    });
+
+    const outboxDir = normPath(path.join(ws.stateDir, 'outbox'));
+    let outboxRenames = 0;
+    const r = await runCmd(ws, ['uninstall'], {
+      session: FOREIGN,
+      clock: { t: T0 },
+      withFakeDroid: true,
+      updateCheck: installedRouter(ws.home),
+      fsOverrides: {
+        rename: async (orig, src, dst) => {
+          if (path.dirname(normPath(dst)) === outboxDir) {
+            outboxRenames += 1;
+            if (outboxRenames === 2) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+          }
+          return orig(src, dst);
+        },
+      },
+    });
+    assert.equal(r.code, EXIT.NOT_WRITABLE);
+    assert.equal(r.execFileCalls.length, 0);
+    assert.deepEqual(r.out, [`${ev1Id} MSG to "PeerOne": FAILED(OFFLINE)`]);
+    assert.ok(r.err.some((l) => l.includes('NOT_WRITABLE')));
+    assert.equal(Object.hasOwn(await readJson(f1), 'reportPending'), false);
+    assert.equal((await readJson(f2)).reportPending, true);
+
+    const rSender = await runCmd(ws, ['status'], { session: SENDER, clock: { t: T0 } });
+    assert.equal(rSender.code, EXIT.FAIL);
+    assert.deepEqual(rSender.out, [
+      `${ev2Id} MSG to "PeerTwo": FAILED(NO_ACCESS)`,
+      'no open events',
+    ]);
+    assert.equal(Object.hasOwn(await readJson(f2), 'reportPending'), false);
+  });
+});

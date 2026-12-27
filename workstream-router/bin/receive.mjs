@@ -334,9 +334,9 @@ async function handleReply(ctx, reply, { out, outEvent, safeText, formatEventLin
           msg = "handoff: the main's router no longer knows handoffs; wait for a message from the main";
         }
       }
-      return { ev: await applyReply(sdir, reply.ref, { typ: reply.typ, reason: reply.reason }, d), detached: null, handoffMsg: msg };
+      return { ev: await applyReply(sdir, reply.ref, { typ: reply.typ, reason: reply.reason }, d, { reader: ownId }), detached: null, handoffMsg: msg };
     }
-    const updated = await applyReply(sdir, reply.ref, { typ: reply.typ, reason: reply.reason }, d);
+    const updated = await applyReply(sdir, reply.ref, { typ: reply.typ, reason: reply.reason }, d, { reader: ownId });
     let cleared = null;
     if (updated && reply.typ === 'NACK' && reply.reason === 'UNASSIGNED') {
       const m = (await readSession(sdir, ownId, d))?.membership;
