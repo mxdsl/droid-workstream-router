@@ -228,8 +228,8 @@ async function runTeamAdd(ctx, key) {
 
 const SEAT_CONFIRM_STATES = new Map([['ASSIGN', 'ASSIGNING'], ['WORK', 'ACTIVE'], ['ANSWER', 'ACTIVE'], ['RELEASE', 'RELEASING']]);
 
-function applySeatConfirm(p, s, ev, now, d, redactFn, clearPending = false) {
-  const nextEv = recordReply(ev, { typ: 'ACK', reason: null }, now, { clearPending });
+function applySeatConfirm(p, s, ev, now, d, redactFn) {
+  const nextEv = recordReply(ev, { typ: 'ACK', reason: null }, now);
   let ns = putEv(s, nextEv), workEv = null;
   if (!ev.endState && ev.typ === 'ASSIGN') {
     workEv = isProjectLocked(p) ? null : makeSlotEv('WORK', p, s, d.randomUUID(), now, redactFn(p.name), redactFn(s.workText));
@@ -290,7 +290,7 @@ export async function handleSlotReply(ctx, { out, outEvent, safeText, formatEven
     const now = d.now(), hadDecisive = (ev.log ?? []).some(isDecisiveReply);
     const mwMatch = ev.typ === 'MAIN_SWITCH' && Boolean(s.mainSwitch && eqId(s.mainSwitch.handoffId, ev.handoffId) && eqId(s.mainSwitch.to, reply.from));
     const isCurrentMain = Boolean(p.main?.sessionId) && eqId(p.main.sessionId, ownId);
-    const rawNext = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: mwMatch && reply.typ === 'ACK', clearPending: isCurrentMain });
+    const rawNext = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: mwMatch && reply.typ === 'ACK' });
     const forCurrentMain = Boolean(p.main?.sessionId) && !isCurrentMain && Boolean(rawNext.endState) && exitOf(rawNext) > 0;
     const nextEv = forCurrentMain && !ev.endState ? { ...rawNext, reportPending: true } : rawNext;
     if (ev.endState === 'REDIRECTED') {
@@ -300,7 +300,7 @@ export async function handleSlotReply(ctx, { out, outEvent, safeText, formatEven
     }
     let ns = putEv(s, nextEv), nextP = putRole(p, ns), hints = [], dataEv = null, dataH = null;
     const isSeatAck = reply.typ === 'ACK' && SEAT_CONFIRM_STATES.has(ev.typ) && !isMainRole(p, s.roleId);
-    if (isSeatAck) ({ proj: nextP, seat: ns } = applySeatConfirm(p, s, ev, now, d, redactFn, isCurrentMain));
+    if (isSeatAck) ({ proj: nextP, seat: ns } = applySeatConfirm(p, s, ev, now, d, redactFn));
     else if (mwMatch && nextEv.endState) {
       const mwUpdate = reply.typ === 'ACK' && nextEv.endState === 'CONFIRMED'
         ? { ...s.mainSwitch, status: 'CONFIRMED' }
@@ -368,6 +368,10 @@ export async function handleSlotReply(ctx, { out, outEvent, safeText, formatEven
         });
         if (dataRes.endState) failedDataEv = dataRes;
       }
+    }
+    if (isCurrentMain && nextEv.reportPending) {
+      const curP = await readProject(sdir, p.projectId, d), curS = findRole(curP, s.roleId), { reportPending: _rp, ...cleared } = nextEv;
+      if (curP && curS) { await saveRole(sdir, curP, putEv(curS, cleared), d); return { ev: cleared, hints, failedDataEv, forCurrentMain }; }
     }
     return { ev: nextEv, hints, failedDataEv, forCurrentMain };
   });

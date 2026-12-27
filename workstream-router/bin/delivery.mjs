@@ -239,7 +239,7 @@ export async function checkHistory(rest, event) {
   return 'UNVERIFIABLE';
 }
 
-export function recordReply(event, reply, now, { allowLateAck = false, clearPending = false } = {}) {
+export function recordReply(event, reply, now, { allowLateAck = false } = {}) {
   const { typ, reason = null } = reply ?? {};
   if (typ !== 'ACK' && typ !== 'NACK') throw new TypeError('reply typ must be ACK or NACK');
   if (typ === 'NACK' ? (typeof reason !== 'string' || !REASON_RE.test(reason)) : (reason !== null && (typeof reason !== 'string' || !REASON_RE.test(reason)))) {
@@ -247,28 +247,21 @@ export function recordReply(event, reply, now, { allowLateAck = false, clearPend
   }
   const at = (now instanceof Date ? now : new Date(now)).toISOString();
   const log = [...(event.log ?? []), { at, typ, reason }];
-  let base = event;
-  if (clearPending && Object.hasOwn(event, 'reportPending')) {
-    const { reportPending: _rp, ...rest } = event;
-    base = rest;
-  }
-  if (base.endState) {
-    if (allowLateAck && base.typ === 'MAIN_SWITCH' && typ === 'ACK') {
-      return { ...base, state: 'DONE', endState: 'CONFIRMED', log };
+  if (event.endState) {
+    if (allowLateAck && event.typ === 'MAIN_SWITCH' && typ === 'ACK') {
+      return { ...event, state: 'DONE', endState: 'CONFIRMED', log };
     }
-    return { ...base, log };
+    return { ...event, log };
   }
-  if (typ === 'ACK') return { ...base, state: 'DONE', endState: 'CONFIRMED', log };
-  if (reason === 'DAMAGED') return { ...base, log };
-  return { ...base, state: 'DONE', endState: `FAILED(REJECTED:${reason})`, log };
+  if (typ === 'ACK') return { ...event, state: 'DONE', endState: 'CONFIRMED', log };
+  if (reason === 'DAMAGED') return { ...event, log };
+  return { ...event, state: 'DONE', endState: `FAILED(REJECTED:${reason})`, log };
 }
 
-export async function applyReply(dir, eventId, reply, deps, { reader = null } = {}) {
+export async function applyReply(dir, eventId, reply, deps) {
   const cur = await readOutboxRecord(dir, eventId, deps);
   if (cur === null) return null;
-  const owner = outboxOwnerOf(cur);
-  const clearPending = Boolean(cur.reportPending && owner && typeof reader === 'string' && reader && eqId(owner, reader));
-  const next = recordReply(cur, reply, deps.now(), { clearPending });
+  const next = recordReply(cur, reply, deps.now());
   await writeJsonAtomic(outboxEventPath(dir, eventId, deps), next, deps);
   return next;
 }

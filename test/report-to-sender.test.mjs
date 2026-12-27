@@ -10,7 +10,7 @@ import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import {
   CASE_MS, COMP_MAIN, DAY, HOUR, MIN, T0,
   assertStateInTemp, createActiveProjectWithSeat, exists, makeEnv, msgsPath, normPath,
-  readJson, uid, withTempHome, writeFormat, writeJson, writeOutboxEntry,
+  readJson, sameCanonicalPath, uid, withTempHome, writeFormat, writeJson, writeOutboxEntry,
 } from '../test-helpers/state-harness.mjs';
 import { installedRouter } from '../test-helpers/installed-plugin.mjs';
 import { mainSwitchText, switchByHand } from './helpers/main-handoff.mjs';
@@ -2287,5 +2287,415 @@ test('uninstall failure halfway through taking held results prints already-saved
       'no open events',
     ]);
     assert.equal(Object.hasOwn(await readJson(f2), 'reportPending'), false);
+  });
+});
+
+for (const otherKind of ['status', 'tick']) {
+  test(`outbox NACK UNASSIGNED after concurrent ${otherKind}: failing membership write keeps reportPending for next command`, { timeout: CASE_MS }, async () => {
+    await withTempHome(`wsr-sender-nack-membership-fail-${otherKind}-`, async (ws) => {
+      await seedBaseState(ws.stateDir);
+      const projId = uid(60);
+      const roleId = uid(61);
+      const evId = uid(150);
+      const sessFile = path.join(ws.stateDir, 'sessions', `${MEMBER}.json`);
+      await writeJson(sessFile, {
+        formatVersion: FORMAT_VERSION,
+        membership: {
+          projectId: projId,
+          roleId,
+          mainSessionId: OLD_MAIN,
+          mainHost: COMP_MAIN,
+          projectName: 'DemoProj',
+        },
+        ledger: {},
+      });
+
+      const createdAt = new Date(T0 - 70 * MIN).toISOString();
+      const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+      const { filePath } = await writeOutboxEntry(ws.stateDir, {
+        eventId: evId,
+        typ: 'QUESTION',
+        projectId: projId,
+        from: MEMBER,
+        roleId,
+        targetId: OLD_MAIN,
+        targetName: 'DemoProj',
+        text: 'Needs confirmation.',
+        createdAt,
+        firstAttemptAt: createdAt,
+        deadlineAt,
+        state: 'OPEN',
+        endState: null,
+      });
+
+      const routes = {
+        [`GET ${msgsPath(OLD_MAIN)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+      };
+      const clock = { t: T0 };
+      const nack = buildReply({ typ: 'NACK', reason: 'UNASSIGNED', ref: evId, from: OLD_MAIN, target: MEMBER });
+      let overlapped = false;
+      let membershipWriteFailed = false;
+
+      const rRecv = await runCmd(ws, ['receive', nack], {
+        session: MEMBER,
+        clock,
+        routes,
+        extraDeps: {
+          processDue: async (ctx) => {
+            if (!overlapped) {
+              overlapped = true;
+              const otherArgv = otherKind === 'tick' ? ['tick'] : ['status'];
+              const otherSession = otherKind === 'tick' ? '' : FOREIGN;
+              await runCmd(ws, otherArgv, { session: otherSession, clock, routes });
+            }
+            return processDue(ctx);
+          },
+        },
+        fsOverrides: {
+          rename: async (orig, src, dst) => {
+            if (sameCanonicalPath(dst, sessFile)) {
+              membershipWriteFailed = true;
+              throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+            }
+            return orig(src, dst);
+          },
+        },
+      });
+      assert.equal(overlapped, true);
+      assert.equal(membershipWriteFailed, true);
+      assert.equal(rRecv.code, EXIT.NOT_WRITABLE);
+      assert.deepEqual(rRecv.out, []);
+      assert.ok(rRecv.err.some((l) => l.includes('NOT_WRITABLE')));
+
+      const saved = await readJson(filePath);
+      assert.equal(saved.endState, 'UNVERIFIABLE');
+      assert.equal(saved.reportPending, true);
+      assert.equal(saved.log.length, 1);
+      assert.equal(saved.log[0].typ, 'NACK');
+      assert.equal(saved.log[0].reason, 'UNASSIGNED');
+      assert.ok((await readJson(sessFile)).membership);
+
+      const rNext = await runCmd(ws, ['status'], { session: MEMBER, clock });
+      assert.equal(rNext.code, EXIT.UNPROVEN);
+      assert.deepEqual(rNext.out, [
+        `${evId} QUESTION to "DemoProj": UNVERIFIABLE`,
+        'no open events',
+      ]);
+      assert.deepEqual(rNext.err, []);
+      assert.equal(Object.hasOwn(await readJson(filePath), 'reportPending'), false);
+
+      const rAfter = await runCmd(ws, ['status'], { session: MEMBER, clock });
+      assert.equal(rAfter.code, EXIT.OK);
+      assert.deepEqual(rAfter.out, ['no open events']);
+      assert.deepEqual(rAfter.err, []);
+    });
+  });
+}
+
+test('outbox late reply: failing final mark-removal write keeps reportPending for next command', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-outbox-last-write-fail-', async (ws) => {
+    await seedBaseState(ws.stateDir);
+    const evId = uid(151);
+    const createdAt = new Date(T0 - 70 * MIN).toISOString();
+    const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+    const { filePath } = await writeOutboxEntry(ws.stateDir, {
+      eventId: evId,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'Peer',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      state: 'OPEN',
+      endState: null,
+    });
+    const routes = {
+      [`GET ${msgsPath(TARGET)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+    };
+    const clock = { t: T0 };
+    const lateAck = buildReply({ typ: 'ACK', ref: evId, from: TARGET, target: SENDER });
+    let overlapped = false;
+    let outboxRenames = 0;
+
+    const rRecv = await runCmd(ws, ['receive', lateAck], {
+      session: SENDER,
+      clock,
+      routes,
+      extraDeps: {
+        processDue: async (ctx) => {
+          if (!overlapped) {
+            overlapped = true;
+            await runCmd(ws, ['tick'], { session: '', clock, routes });
+          }
+          return processDue(ctx);
+        },
+      },
+      fsOverrides: {
+        rename: async (orig, src, dst) => {
+          if (sameCanonicalPath(dst, filePath)) {
+            outboxRenames += 1;
+            // 1st rename records the reply; 2nd rename removes reportPending -> fail it.
+            if (outboxRenames === 2) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+          }
+          return orig(src, dst);
+        },
+      },
+    });
+    assert.equal(overlapped, true);
+    assert.equal(outboxRenames, 2);
+    assert.equal(rRecv.code, EXIT.NOT_WRITABLE);
+    assert.deepEqual(rRecv.out, []);
+    assert.ok(rRecv.err.some((l) => l.includes('NOT_WRITABLE')));
+
+    const saved = await readJson(filePath);
+    assert.equal(saved.endState, 'UNVERIFIABLE');
+    assert.equal(saved.reportPending, true);
+    assert.equal(saved.log.length, 1);
+    assert.equal(saved.log[0].typ, 'ACK');
+
+    const rNext = await runCmd(ws, ['status'], { session: SENDER, clock });
+    assert.equal(rNext.code, EXIT.UNPROVEN);
+    assert.deepEqual(rNext.out, [
+      `${evId} MSG to "Peer": UNVERIFIABLE`,
+      'no open events',
+    ]);
+    assert.deepEqual(rNext.err, []);
+    assert.equal(Object.hasOwn(await readJson(filePath), 'reportPending'), false);
+
+    const rAfter = await runCmd(ws, ['status'], { session: SENDER, clock });
+    assert.equal(rAfter.code, EXIT.OK);
+    assert.deepEqual(rAfter.out, ['no open events']);
+    assert.deepEqual(rAfter.err, []);
+  });
+});
+
+test('project late reply: failing final mark-removal write keeps reportPending for next command', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-project-last-write-fail-', async (ws) => {
+    const createdAt = new Date(T0 - 70 * MIN).toISOString();
+    const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+    const { proj, projFile, mainId, childId, seatRoleId } = await createActiveProjectWithSeat({
+      stateDir: ws.stateDir,
+      mainId: OLD_MAIN,
+      childId: MEMBER,
+      withRequest: false,
+    });
+    const evId = uid(152);
+    proj.slots[0].events.push(makeSlotEvent(proj, {
+      eventId: evId,
+      typ: 'WORK',
+      roleId: seatRoleId,
+      targetId: childId,
+      targetName: 'Worker',
+      createdAt,
+      deadlineAt,
+    }));
+    await writeJson(projFile, proj);
+
+    const routes = {
+      [`GET ${msgsPath(childId)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+    };
+    const clock = { t: T0 };
+    const lateAck = buildReply({ typ: 'ACK', ref: evId, from: childId, target: mainId });
+    let overlapped = false;
+    let projRenames = 0;
+
+    const rRecv = await runCmd(ws, ['receive', lateAck], {
+      session: mainId,
+      clock,
+      routes,
+      extraDeps: {
+        processDueSlots: async (ctx) => {
+          if (!overlapped) {
+            overlapped = true;
+            await runCmd(ws, ['tick'], { session: '', clock, routes });
+          }
+          return processDueSlots(ctx);
+        },
+      },
+      fsOverrides: {
+        rename: async (orig, src, dst) => {
+          if (sameCanonicalPath(dst, projFile)) {
+            projRenames += 1;
+            // 1st rename records the reply; 2nd rename removes reportPending -> fail it.
+            if (projRenames === 2) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+          }
+          return orig(src, dst);
+        },
+      },
+    });
+    assert.equal(overlapped, true);
+    assert.equal(projRenames, 2);
+    assert.equal(rRecv.code, EXIT.NOT_WRITABLE);
+    assert.deepEqual(rRecv.out, []);
+    assert.ok(rRecv.err.some((l) => l.includes('NOT_WRITABLE')));
+
+    const savedEv = (await readJson(projFile)).slots[0].events[0];
+    assert.equal(savedEv.endState, 'UNVERIFIABLE');
+    assert.equal(savedEv.reportPending, true);
+    assert.equal(savedEv.log.length, 1);
+    assert.equal(savedEv.log[0].typ, 'ACK');
+
+    const rNext = await runCmd(ws, ['status'], { session: mainId, clock });
+    assert.equal(rNext.code, EXIT.UNPROVEN);
+    assert.deepEqual(rNext.out, [
+      `${evId} WORK to "Worker": UNVERIFIABLE`,
+      'no open events',
+    ]);
+    assert.deepEqual(rNext.err, []);
+    assert.equal(Object.hasOwn((await readJson(projFile)).slots[0].events[0], 'reportPending'), false);
+
+    const rAfter = await runCmd(ws, ['status'], { session: mainId, clock });
+    assert.equal(rAfter.code, EXIT.OK);
+    assert.deepEqual(rAfter.out, ['no open events']);
+    assert.deepEqual(rAfter.err, []);
+  });
+});
+
+test('open outbox NACK UNASSIGNED: failing membership write sets reportPending and next command shows failure once', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-open-nack-membership-fail-', async (ws) => {
+    await seedBaseState(ws.stateDir);
+    const projId = uid(62);
+    const roleId = uid(63);
+    const evId = uid(153);
+    const sessFile = path.join(ws.stateDir, 'sessions', `${MEMBER}.json`);
+    await writeJson(sessFile, {
+      formatVersion: FORMAT_VERSION,
+      membership: {
+        projectId: projId,
+        roleId,
+        mainSessionId: OLD_MAIN,
+        mainHost: COMP_MAIN,
+        projectName: 'DemoProj',
+      },
+      ledger: {},
+    });
+
+    const createdAt = new Date(T0 - 5 * MIN).toISOString();
+    const deadlineAt = new Date(T0 + 55 * MIN).toISOString();
+    const { filePath } = await writeOutboxEntry(ws.stateDir, {
+      eventId: evId,
+      typ: 'QUESTION',
+      projectId: projId,
+      from: MEMBER,
+      roleId,
+      targetId: OLD_MAIN,
+      targetName: 'DemoProj',
+      text: 'Needs confirmation.',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      state: 'OPEN',
+      endState: null,
+    });
+
+    const clock = { t: T0 };
+    const nack = buildReply({ typ: 'NACK', reason: 'UNASSIGNED', ref: evId, from: OLD_MAIN, target: MEMBER });
+    let membershipWriteFailed = false;
+
+    const rRecv = await runCmd(ws, ['receive', nack], {
+      session: MEMBER,
+      clock,
+      fsOverrides: {
+        rename: async (orig, src, dst) => {
+          if (sameCanonicalPath(dst, sessFile)) {
+            membershipWriteFailed = true;
+            throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+          }
+          return orig(src, dst);
+        },
+      },
+    });
+    assert.equal(membershipWriteFailed, true);
+    assert.equal(rRecv.code, EXIT.NOT_WRITABLE);
+    assert.deepEqual(rRecv.out, []);
+    assert.ok(rRecv.err.some((l) => l.includes('NOT_WRITABLE')));
+
+    const saved = await readJson(filePath);
+    assert.equal(saved.state, 'DONE');
+    assert.equal(saved.endState, 'FAILED(REJECTED:UNASSIGNED)');
+    assert.equal(saved.reportPending, true);
+    assert.equal(saved.log.length, 1);
+    assert.equal(saved.log[0].typ, 'NACK');
+    assert.equal(saved.log[0].reason, 'UNASSIGNED');
+    assert.ok((await readJson(sessFile)).membership);
+
+    const rNext = await runCmd(ws, ['status'], { session: MEMBER, clock });
+    assert.equal(rNext.code, EXIT.FAIL);
+    assert.deepEqual(rNext.out, [
+      `${evId} QUESTION to "DemoProj": FAILED(REJECTED:UNASSIGNED)`,
+      'no open events',
+    ]);
+    assert.deepEqual(rNext.err, []);
+    assert.equal(Object.hasOwn(await readJson(filePath), 'reportPending'), false);
+
+    const rAfter = await runCmd(ws, ['status'], { session: MEMBER, clock });
+    assert.equal(rAfter.code, EXIT.OK);
+    assert.deepEqual(rAfter.out, ['no open events']);
+    assert.deepEqual(rAfter.err, []);
+  });
+});
+
+test('open outbox NACK UNASSIGNED: succeeds with one print, removed membership, no mark left, and silent next command', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-open-nack-membership-ok-', async (ws) => {
+    await seedBaseState(ws.stateDir);
+    const projId = uid(64);
+    const roleId = uid(65);
+    const evId = uid(154);
+    const sessFile = path.join(ws.stateDir, 'sessions', `${MEMBER}.json`);
+    await writeJson(sessFile, {
+      formatVersion: FORMAT_VERSION,
+      membership: {
+        projectId: projId,
+        roleId,
+        mainSessionId: OLD_MAIN,
+        mainHost: COMP_MAIN,
+        projectName: 'DemoProj',
+      },
+      ledger: {},
+    });
+
+    const createdAt = new Date(T0 - 5 * MIN).toISOString();
+    const deadlineAt = new Date(T0 + 55 * MIN).toISOString();
+    const { filePath } = await writeOutboxEntry(ws.stateDir, {
+      eventId: evId,
+      typ: 'QUESTION',
+      projectId: projId,
+      from: MEMBER,
+      roleId,
+      targetId: OLD_MAIN,
+      targetName: 'DemoProj',
+      text: 'Needs confirmation.',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      state: 'OPEN',
+      endState: null,
+    });
+
+    const clock = { t: T0 };
+    const nack = buildReply({ typ: 'NACK', reason: 'UNASSIGNED', ref: evId, from: OLD_MAIN, target: MEMBER });
+
+    const rRecv = await runCmd(ws, ['receive', nack], { session: MEMBER, clock });
+    assert.equal(rRecv.code, EXIT.FAIL);
+    assert.deepEqual(rRecv.out, [
+      'receive: project membership "DemoProj" removed (UNASSIGNED)',
+      `${evId} QUESTION to "DemoProj": FAILED(REJECTED:UNASSIGNED)`,
+    ]);
+    assert.deepEqual(rRecv.err, []);
+
+    const saved = await readJson(filePath);
+    assert.equal(saved.state, 'DONE');
+    assert.equal(saved.endState, 'FAILED(REJECTED:UNASSIGNED)');
+    assert.equal(Object.hasOwn(saved, 'reportPending'), false);
+    assert.equal(saved.log.length, 1);
+    assert.equal(saved.log[0].typ, 'NACK');
+    assert.equal(saved.log[0].reason, 'UNASSIGNED');
+    assert.equal((await readJson(sessFile)).membership, null);
+
+    const rNext = await runCmd(ws, ['status'], { session: MEMBER, clock });
+    assert.equal(rNext.code, EXIT.OK);
+    assert.deepEqual(rNext.out, ['no open events']);
+    assert.deepEqual(rNext.err, []);
   });
 });
