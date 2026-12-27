@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DEADLINE_MS, buildMessage } from '../workstream-router/bin/delivery.mjs';
@@ -518,7 +519,9 @@ test('project message with main switch in between: new main gets it, old main do
     }));
     await writeJson(projFile, proj);
 
-    await switchByHand({ stateDir: ws.stateDir, successorId: NEW_MAIN, at: T0 - 5 * MIN, status: 'CONFIRMED' });
+    // The helper only accepts paths spelled like os.tmpdir(), which can be a link or a short name.
+    const stateDir = path.join(os.tmpdir(), path.basename(ws.root), path.relative(ws.root, ws.stateDir));
+    await switchByHand({ stateDir, successorId: NEW_MAIN, at: T0 - 5 * MIN, status: 'CONFIRMED' });
     // Mark switch events created by switchByHand as already confirmed so only seatEvId is pending.
     const switched = await readJson(projFile);
     for (const s of switched.slots) {
