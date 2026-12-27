@@ -2879,14 +2879,9 @@ test('closed project deadline: WORK with 3 attempts stays open before deadline, 
       sessionId: childId, hostComputerId: COMP_A, models: { orchestrator: null, agent: null },
       state: 'RELEASED', workText: 'Do task', events: [workEv],
     });
+    // Closed before `project close` ended open events, so only the deadline rule ends this one.
+    Object.assign(proj, { status: 'CLOSED', closedAt: new Date(Date.parse(t0) + 30 * MIN).toISOString() });
     await writeProjectFile(stateDir, proj);
-
-    clock.t = Date.parse(t0) + 30 * MIN;
-    const eClose = makeEnv(tmp, { clock, env: { FACTORY_SESSION_ID: mainId } });
-    assert.equal(await runCli(['project', 'close'], eClose.deps), EXIT.OK);
-    const closedProj = await readOnlyProject(stateDir);
-    assert.equal(closedProj.status, 'CLOSED');
-    assert.equal(typeof closedProj.closedAt, 'string');
 
     clock.t = Date.parse(t0) + 40 * MIN;
     const eBefore = makeEnv(tmp, { clock, env: { FACTORY_SESSION_ID: mainId } });

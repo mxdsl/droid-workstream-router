@@ -78,6 +78,8 @@ export const isProjectClosing = (p) => isProjectOpen(p) && Boolean(p.closing);
 export const mayWrite = (p, ev = null) => isProjectOpen(p) && (!isProjectLocked(p) || SENT_WHILE_LOCKED.has(ev?.typ));
 // Also true for a closed project: an expired deadline still ends once.
 export const mayEndDeadline = (p, ev) => Boolean(p) && !(isProjectLocked(p) && HELD_WHILE_LOCKED.has(ev?.typ));
+// An open event of a closed project that no deadline ends: end it at once, without a report.
+export const isClosedLeftover = (p, ev) => Boolean(p) && !isProjectOpen(p) && !mayEndDeadline(p, ev);
 export function assertNotLocked(p) {
   if (isProjectLocked(p)) fail('CLOSING', 7, 'Project is closing');
 }

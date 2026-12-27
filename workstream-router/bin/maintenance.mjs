@@ -8,7 +8,7 @@ import {
 } from './delivery.mjs';
 import { ModelError } from './models.mjs';
 import {
-  findMainCheckCandidates, inspectClosingWork, processClosingCompletion,
+  endClosedLeftovers, findMainCheckCandidates, inspectClosingWork, processClosingCompletion,
   processClosingWork, processMainChecks, readConfig,
 } from './project.mjs';
 import {
@@ -165,36 +165,47 @@ export async function runTick(argv, deps) {
     }
     const reports = [];
     const push = (r) => { if (Array.isArray(r)) reports.push(...r); };
-    let dueWork = Boolean(due);
-    if (mainComp && !ctx.overBudget()) {
-      if (await processMainCompletions(ctx)) dueWork = true;
+    // Closing is local work, so a REST failure (a missing key too) waits until that is done.
+    let restErr = null;
+    try {
+      let dueWork = Boolean(due);
+      if (mainComp && !ctx.overBudget()) {
+        if (await processMainCompletions(ctx)) dueWork = true;
+      }
+      if (succMissing && !ctx.overBudget()) {
+        rest.preflight();
+        await processSuccessorHandoffs(ctx, push);
+        ctx.outbox = await scanOutbox(dir, d);
+      }
+      if (restart && !ctx.overBudget()) {
+        rest.preflight();
+        await processNotices(ctx);
+      }
+      if (dueWork && !ctx.overBudget()) {
+        rest.preflight();
+        await workDue(ctx, push);
+      }
+      if (restart && !ctx.overBudget()) {
+        rest.preflight();
+        await processRestarts(ctx);
+      }
+      if (mainCandidates.length && !ctx.overBudget()) {
+        rest.preflight();
+        await processMainChecks(ctx, mainCandidates);
+      }
+      if (archiveCandidates.length && !ctx.overBudget()) {
+        await processArchiveChecks(ctx, archiveCandidates);
+      }
+      await processClosingWork(ctx, push);
+    } catch (err) {
+      if (!(err instanceof RestError)) throw err;
+      restErr = err;
     }
-    if (succMissing && !ctx.overBudget()) {
-      rest.preflight();
-      await processSuccessorHandoffs(ctx, push);
-      ctx.outbox = await scanOutbox(dir, d);
-    }
-    if (restart && !ctx.overBudget()) {
-      rest.preflight();
-      await processNotices(ctx);
-    }
-    if (dueWork && !ctx.overBudget()) {
-      rest.preflight();
-      await workDue(ctx, push);
-    }
-    if (restart && !ctx.overBudget()) {
-      rest.preflight();
-      await processRestarts(ctx);
-    }
-    if (mainCandidates.length && !ctx.overBudget()) {
-      rest.preflight();
-      await processMainChecks(ctx, mainCandidates);
-    }
-    if (archiveCandidates.length && !ctx.overBudget()) {
-      await processArchiveChecks(ctx, archiveCandidates);
-    }
-    await processClosingWork(ctx, push);
     await processClosingCompletion(ctx);
+    if (restErr) {
+      await endClosedLeftovers(ctx);
+      throw restErr;
+    }
     return reports.reduce((m, r) => (typeof r?.exit === 'number' && r.exit > m ? r.exit : m), 0);
   } catch (err) {
     return err instanceof StateError || err instanceof RestError || err instanceof ModelError ? err.exitCode : 1;

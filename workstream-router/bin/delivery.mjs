@@ -248,7 +248,7 @@ export function recordReply(event, reply, now, { allowLateAck = false } = {}) {
   const at = (now instanceof Date ? now : new Date(now)).toISOString();
   const log = [...(event.log ?? []), { at, typ, reason }];
   if (event.endState) {
-    if (allowLateAck && event.typ === 'MAIN_SWITCH' && typ === 'ACK') {
+    if (allowLateAck && typ === 'ACK') {
       return { ...event, state: 'DONE', endState: 'CONFIRMED', log };
     }
     return { ...event, log };

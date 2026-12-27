@@ -1,8 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_TIMEOUT_MS, RestError, redact } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, UsageError, assertMayWrite, assertNotLocked, eqId, isPlainObject,
-  isProjectLocked, isProjectOpen, mayEndDeadline, mayWrite, outboxEventPath,
+  FORMAT_VERSION, StateError, UsageError, assertMayWrite, assertNotLocked, eqId, isClosedLeftover,
+  isPlainObject, isProjectLocked, isProjectOpen, mayEndDeadline, mayWrite, outboxEventPath,
   pathMod, readJsonOrNull, sessionPath, updateJson, withState,
 } from './state.mjs';
 import {
@@ -15,7 +15,7 @@ import { POLL_LIMIT_MS, verifyModel } from './models.mjs';
 import {
   ASSIGN_UNTIL_MS, CLOSED_OK, CONT_STATES, REJECTED, WAIT_BRIEF, allRoles, applyEv,
   assertNoOpenMainHandoff, assertNotOccupied, assignDeadlineMs, checkOwnership, cleanProjectName,
-  cleanTitle, discardOpenHandoffs, endHeldEvents, fail, findRole, findSeat, findSlot,
+  cleanTitle, discardOpenHandoffs, endClosedLeftovers, endHeldEvents, fail, findRole, findSeat, findSlot,
   isDecisiveReply, isEventHeldForSeat, isMainOrPrev, isMainRole,
   keyOf, listHostWorkstreams, lockMain,
   lockProj, makeReleaseEv, makeSlotEv, maybeCompleteMainHandoffs, nonEmpty, openCopiesOf, openHandoffOf, openProjects, planned, putEv,
@@ -295,7 +295,9 @@ export async function handleSlotReply(ctx, { out, outEvent, safeText, formatEven
     const mwMatch = ev.typ === 'MAIN_SWITCH' && Boolean(s.mainSwitch && eqId(s.mainSwitch.handoffId, ev.handoffId) && eqId(s.mainSwitch.to, reply.from));
     const mwSwitched = ev.typ === 'MAIN_SWITCH' && !eqId(s.sessionId, reply.from);
     const isCurrentMain = Boolean(p.main?.sessionId) && eqId(p.main.sessionId, ownId);
-    const rawNext = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: (mwMatch || mwSwitched) && reply.typ === 'ACK' });
+    // The close ended this event before the seat answered, so its ACK still proves the delivery.
+    const endedByClose = !isProjectOpen(p) && ev.endState === 'FAILED(CLOSING)' && !ev.typ.startsWith('HANDOFF');
+    const rawNext = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: mwMatch || mwSwitched || endedByClose });
     const forCurrentMain = Boolean(p.main?.sessionId) && !isCurrentMain && Boolean(rawNext.endState) && exitOf(rawNext) > 0;
     const nextEv = forCurrentMain && !ev.endState ? { ...rawNext, reportPending: true } : rawNext;
     if (ev.endState === 'REDIRECTED') {
@@ -304,7 +306,7 @@ export async function handleSlotReply(ctx, { out, outEvent, safeText, formatEven
       return { ev: nextEv, redirectedCopy8: copy ? copy.eventId.slice(0, 8) : '-' };
     }
     let ns = putEv(s, nextEv), nextP = putRole(p, ns), hints = [], dataEv = null, dataH = null;
-    const isSeatAck = reply.typ === 'ACK' && SEAT_CONFIRM_STATES.has(ev.typ) && !isMainRole(p, s.roleId);
+    const isSeatAck = reply.typ === 'ACK' && !endedByClose && SEAT_CONFIRM_STATES.has(ev.typ) && !isMainRole(p, s.roleId);
     if (isSeatAck) ({ proj: nextP, seat: ns } = applySeatConfirm(p, s, ev, now, d, redactFn));
     else if (mwMatch && nextEv.endState) {
       const mwUpdate = reply.typ === 'ACK' && nextEv.endState === 'CONFIRMED'
@@ -435,12 +437,15 @@ export function selectSlotDue(entries, now, budget, { unlimitedPid } = {}) {
   const nowMs = now.getTime();
   const open = entries.filter((it) => !it.ev.endState), byEv = new Map(open.map((it) => [it.ev, it]));
   const untilDead = open.filter((it) => isHandoffUntilDue(it.h, it.ev, nowMs)), untilSet = new Set(untilDead.map((it) => it.ev));
-  const { deadlines: rawD, retries: rawR } = selectDue(open.filter((it) => !untilSet.has(it.ev)).map((it) => it.ev), now, { kind: 'slot' });
-  const deadSet = new Set([...untilSet, ...rawD.map((x) => x.ev)]);
+  const closedLeftovers = open.filter((it) => !untilSet.has(it.ev) && isClosedLeftover(it.p, it.ev));
+  const preDead = new Set([...untilSet, ...closedLeftovers.map((it) => it.ev)]);
+  const { deadlines: rawD, retries: rawR } = selectDue(open.filter((it) => !preDead.has(it.ev)).map((it) => it.ev), now, { kind: 'slot' });
+  const deadSet = new Set([...preDead, ...rawD.map((x) => x.ev)]);
   const firsts = open.filter((it) => !deadSet.has(it.ev)
     && mayWrite(it.p, it.ev) && isFirstSend(it.ev, it.seat, it.h, nowMs));
   const deadlines = [
     ...untilDead.map((it) => ({ ...it, dec: { action: 'finalize', endState: 'FAILED(DEADLINE)' } })),
+    ...closedLeftovers.map((it) => ({ ...it, dec: { action: 'finalize', endState: 'FAILED(CLOSING)' } })),
     ...rawD.filter(({ ev }) => mayEndDeadline(byEv.get(ev).p, ev)).map(({ ev, dec }) => ({ ...byEv.get(ev), dec })),
   ];
   let rem = Math.max(0, budget);
@@ -564,6 +569,7 @@ export async function processDueSlots(ctx) {
   const normalSends = sends.filter((it) => !isRel(it));
   const releaseSends = sends.filter(isRel);
   try {
+    if (deadlines.some((it) => isClosedLeftover(it.p, it.ev))) await endClosedLeftovers(ctx);
     let releaseTargets = releases;
     if (deadlines.length) {
       await withState(ctx.argv, d, async ({ dir: sdir }) => {

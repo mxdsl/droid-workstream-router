@@ -1,7 +1,7 @@
 import { RestError, UNSAFE_CHAR_RE, redact } from './rest.mjs';
 import {
   FORMAT_VERSION, StateError, UsageError, assertMayWrite, assertNotLocked, configPath, eqId,
-  isPlainObject, isProjectClosing, isProjectOpen,
+  isClosedLeftover, isPlainObject, isProjectClosing, isProjectOpen,
   pathMod, projectPath, readConfigRecord, readProjectRecord, scanProjectRecords,
   scanSessionRecords, updateJson, withState, writeJsonAtomic, writeUninstallMark,
 } from './state.mjs';
@@ -553,6 +553,41 @@ function closeSeatInfo(s) {
   return { slot8, roleId: s.roleId, name: s.name, state, way, deadlineAt };
 }
 
+function endOpenEvents(p, applies = () => true) {
+  const ended = [];
+  const end = (e) => {
+    if (e.endState || !applies(e)) return e;
+    const done = { ...e, state: 'DONE', endState: 'FAILED(CLOSING)' };
+    ended.push(done);
+    return done;
+  };
+  const proj = { ...p, slots: (p.slots ?? []).map((s) => (s.events ? { ...s, events: s.events.map(end) } : s)) };
+  if (p.mainEvents) proj.mainEvents = p.mainEvents.map(end);
+  return { proj, ended };
+}
+
+// Every way to CLOSED goes through here, so no event stays open in a closed project.
+function closeProject(p, nowIso, extra = {}) {
+  const { proj: cur, ended } = endOpenEvents(p);
+  const { proj } = discardOpenHandoffs(cur, 'CLOSING', 'FAILED(CLOSING)');
+  return {
+    ended,
+    proj: { ...proj, status: 'CLOSED', closedAt: nowIso, ...extra, handoffs: finalizeArchiveOnClose(proj, nowIso) },
+  };
+}
+
+// Ends the events that a closed project still holds open and no deadline ends. Local: no report, no REST call.
+export async function endClosedLeftovers(ctx) {
+  const d = ctx.deps, end = (p) => endOpenEvents(p, (ev) => isClosedLeftover(p, ev));
+  for (const cand of await scanProjects(ctx.dir, d)) {
+    if (!end(cand).ended.length) continue;
+    await withState(ctx.argv, d, async ({ dir: sdir }) => {
+      const { proj, ended } = end(await readProject(sdir, cand.projectId, d) ?? {});
+      if (ended.length) await writeProj(sdir, proj, d);
+    });
+  }
+}
+
 function runProjectClose(ctx) {
   const d = ctx.deps;
   return lockMain(ctx, ctx.proj.projectId, async (sdir, p) => {
@@ -562,10 +597,9 @@ function runProjectClose(ctx) {
       .filter((e) => e.typ === 'PREDECESSOR_RELEASE' && !e.endState)
       .map((e) => ({ eventId: e.eventId, ev8: e.eventId.slice(0, 8), from8: (e.target?.sessionId ?? '').slice(0, 8) })));
     if (seats.length || releases.length) return { closed: false, projectId: p.projectId, name: p.name, seats, releases };
-    const { proj: cleaned } = discardOpenHandoffs(p, 'CLOSING', 'FAILED(CLOSING)');
-    const nowIso = d.now().toISOString();
-    await writeProj(sdir, { ...cleaned, status: 'CLOSED', closedAt: nowIso, handoffs: finalizeArchiveOnClose(cleaned, nowIso) }, d);
-    return { closed: true, projectId: p.projectId, name: p.name };
+    const { proj, ended } = closeProject(p, d.now().toISOString());
+    await writeProj(sdir, proj, d);
+    return { closed: true, projectId: p.projectId, name: p.name, events: ended };
   });
 }
 
@@ -872,15 +906,8 @@ export async function processClosingCompletion(ctx) {
     await withState(ctx.argv, d, async ({ dir: sdir }) => {
       const p = await readProject(sdir, cand.projectId, d);
       if (!canCompleteClosing(p)) return;
-      const { proj: cleaned } = discardOpenHandoffs(p, 'CLOSING', 'FAILED(CLOSING)');
-      const nowIso = d.now().toISOString();
-      await writeProj(sdir, {
-        ...cleaned,
-        status: 'CLOSED',
-        closedAt: nowIso,
-        closedReason: cleaned.closing.reason ?? 'MAIN_ARCHIVED',
-        handoffs: finalizeArchiveOnClose(cleaned, nowIso),
-      }, d);
+      const { proj } = closeProject(p, d.now().toISOString(), { closedReason: p.closing.reason ?? 'MAIN_ARCHIVED' });
+      await writeProj(sdir, proj, d);
     });
   }
 }
