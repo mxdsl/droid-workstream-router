@@ -10,10 +10,11 @@ export const STATE_DIR_NAME = '.droid-workstream-router';
 export const FORMAT_VERSION = 8;
 export const UNINSTALL_MARK = 'uninstalled.json';
 export const UPDATE_NOTICE = 'workstream-router was updated; please restart active sessions to pick up the new version.';
-export const MESSAGES_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
 
 const PLUGIN_MANIFEST_PATH = fileURLToPath(new URL('../.factory-plugin/plugin.json', import.meta.url));
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const REJECTED_END_RE = /^FAILED\(REJECTED:[A-Z_]{1,32}\)$/;
 const OUTBOX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i;
 
 export class StateError extends Error {
@@ -494,21 +495,21 @@ export function messagesDir(dir, deps) {
   return pathMod(deps.platform).join(dir, 'messages');
 }
 
-async function checkMessagesDirSafe(dir, deps) {
+async function checkSubdirSafe(dir, sub, deps) {
   const pm = pathMod(deps.platform);
-  const mDir = messagesDir(dir, deps);
+  const subDir = pm.join(dir, sub);
   let st;
-  try { st = await deps.fs.lstat(mDir); } catch (e) {
+  try { st = await deps.fs.lstat(subDir); } catch (e) {
     return { ok: false, missing: isEnoent(e) };
   }
   if (st.isSymbolicLink() || !st.isDirectory()) return { ok: false, missing: false };
   try {
     const realDir = await deps.fs.realpath(dir);
-    const realMsgs = await deps.fs.realpath(mDir);
-    if (normReal(realMsgs, deps.platform) !== normReal(pm.join(realDir, 'messages'), deps.platform)) {
+    const realSub = await deps.fs.realpath(subDir);
+    if (normReal(realSub, deps.platform) !== normReal(pm.join(realDir, sub), deps.platform)) {
       return { ok: false, missing: false };
     }
-    return { ok: true, realMsgs };
+    return { ok: true, realSub };
   } catch {
     return { ok: false, missing: false };
   }
@@ -518,13 +519,13 @@ async function checkMessagesDirSafe(dir, deps) {
 export async function removeMessageFile(filePath, dir, deps, consumed) {
   if (typeof filePath !== 'string' || !filePath) return false;
   try {
-    const safe = await checkMessagesDirSafe(dir, deps);
+    const safe = await checkSubdirSafe(dir, 'messages', deps);
     if (!safe.ok) return false;
     const st = await deps.fs.lstat(filePath);
     if (!st.isFile() || st.isSymbolicLink()) return false;
     const realFile = await deps.fs.realpath(filePath);
     const pm = pathMod(deps.platform);
-    if (normReal(pm.dirname(realFile), deps.platform) !== normReal(safe.realMsgs, deps.platform)) return false;
+    if (normReal(pm.dirname(realFile), deps.platform) !== normReal(safe.realSub, deps.platform)) return false;
     if (!Buffer.from(await deps.fs.readFile(realFile)).equals(consumed)) return false;
     await deps.fs.unlink(realFile);
     return true;
@@ -533,29 +534,32 @@ export async function removeMessageFile(filePath, dir, deps, consumed) {
   }
 }
 
-export async function sweepMessages(dir, deps, { keepFile = null } = {}) {
+const ABORT_SWEEP = Symbol('ABORT_SWEEP');
+
+const sameFile = (a, b) => ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'].every((k) => a[k] === b[k]);
+
+async function sweepSubdir(dir, sub, deps, { allow = null, probe = false } = {}) {
   try {
-    const safe = await checkMessagesDirSafe(dir, deps);
+    const safe = await checkSubdirSafe(dir, sub, deps);
     if (!safe.ok) return 0;
-    const pm = pathMod(deps.platform);
-    const mDir = messagesDir(dir, deps);
-    const normMsgs = normReal(safe.realMsgs, deps.platform);
-    let keepReal = null;
-    if (typeof keepFile === 'string' && keepFile) {
-      try { keepReal = normReal(await deps.fs.realpath(keepFile), deps.platform); } catch { return 0; }
-    }
-    const cutoff = deps.now().getTime() - MESSAGES_RETENTION_MS;
-    const names = await deps.fs.readdir(mDir);
+    const pm = pathMod(deps.platform), subDir = pm.join(dir, sub);
+    const cutoff = deps.now().getTime() - RETENTION_MS;
     let removed = 0;
-    for (const name of names) {
-      const full = pm.join(mDir, name);
+    for (const name of await deps.fs.readdir(subDir)) {
       try {
+        const full = pm.join(subDir, name);
         const st = await deps.fs.lstat(full);
         if (!st.isFile() || st.isSymbolicLink() || !(st.mtimeMs < cutoff)) continue;
         const realFile = await deps.fs.realpath(full);
-        const normFile = normReal(realFile, deps.platform);
-        if (normReal(pm.dirname(realFile), deps.platform) !== normMsgs) continue;
-        if (keepReal && normFile === keepReal) continue;
+        if (normReal(pm.dirname(realFile), deps.platform) !== normReal(safe.realSub, deps.platform)) continue;
+        if (allow) {
+          const verdict = await allow({ name, realFile });
+          if (verdict === ABORT_SWEEP) break;
+          if (!verdict) continue;
+        }
+        if (probe) return 1;
+        // Last step before the delete: still the real folder, and still the very file that was checked.
+        if (!(await checkSubdirSafe(dir, sub, deps)).ok || !sameFile(st, await deps.fs.lstat(realFile))) continue;
         await deps.fs.unlink(realFile);
         removed += 1;
       } catch {}
@@ -566,18 +570,81 @@ export async function sweepMessages(dir, deps, { keepFile = null } = {}) {
   }
 }
 
+const END_STATES = new Set([
+  'CONFIRMED', 'REDIRECTED', 'PROVEN_IN_HISTORY', 'UNVERIFIABLE',
+  ...['AUTH', 'NO_ACCESS', 'TARGET_GONE', 'OFFLINE', 'NOT_SENT', 'DEADLINE', 'CLOSING', 'LEGACY_ENTRY'].map((r) => `FAILED(${r})`),
+]);
+const isOutboxEndState = (s) => typeof s === 'string' && (END_STATES.has(s) || REJECTED_END_RE.test(s));
+
+async function readProtectedOutboxIds(dir, deps) {
+  const ids = new Set();
+  for (const s of presentData(await readSubdirRecords(dir, 'sessions', isAnyCaseJson, deps))) {
+    if (!s.handoff || !Array.isArray(s.handoff.ok)) continue;
+    for (const id of s.handoff.ok) {
+      if (typeof id === 'string' && id) ids.add(id.toLowerCase());
+    }
+  }
+  for (const p of presentData(await readSubdirRecords(dir, 'projects', isAnyCaseJson, deps))) {
+    for (const slot of Array.isArray(p.slots) ? p.slots : []) {
+      if (slot && !slot.noticeAt && typeof slot.noticeEventId === 'string' && slot.noticeEventId) {
+        ids.add(slot.noticeEventId.toLowerCase());
+      }
+    }
+  }
+  return ids;
+}
+
+export async function sweepMessages(dir, deps, { keepFile = null, probe = false } = {}) {
+  let keepReal = null;
+  if (typeof keepFile === 'string' && keepFile) {
+    try { keepReal = normReal(await deps.fs.realpath(keepFile), deps.platform); } catch { return 0; }
+  }
+  return sweepSubdir(dir, 'messages', deps, {
+    probe,
+    allow: keepReal ? ({ realFile }) => normReal(realFile, deps.platform) !== keepReal : null,
+  });
+}
+
+async function sweepOutbox(dir, deps, { probe = false } = {}) {
+  let protectedIds;
+  return sweepSubdir(dir, 'outbox', deps, {
+    probe,
+    allow: async ({ name, realFile }) => {
+      if (!isOutboxFile(name)) return false;
+      if (protectedIds === undefined) {
+        try { protectedIds = await readProtectedOutboxIds(dir, deps); } catch { return ABORT_SWEEP; }
+      }
+      const id = name.slice(0, -5);
+      if (protectedIds.has(id.toLowerCase())) return false;
+      const data = JSON.parse(await deps.fs.readFile(realFile, 'utf8'));
+      return isPlainObject(data) && data.formatVersion === FORMAT_VERSION && eqId(data.eventId, id)
+        && data.state === 'DONE' && isOutboxEndState(data.endState) && !data.reportPending;
+    },
+  });
+}
+
+export async function hasSweepWork(dir, deps) {
+  return Boolean(await sweepMessages(dir, deps, { probe: true }))
+    || Boolean(await sweepOutbox(dir, deps, { probe: true }));
+}
+
+async function sweepAll(dir, deps, { keepFile = null } = {}) {
+  await sweepMessages(dir, deps, { keepFile });
+  await sweepOutbox(dir, deps);
+}
+
 const SWEPT_DEPS = new WeakSet();
 async function sweepOnce(dir, deps) {
   const run = deps._wsrRun;
   if (run) {
     if (run.swept) return;
     run.swept = true;
-    await sweepMessages(dir, deps, { keepFile: run.keepFile });
+    await sweepAll(dir, deps, { keepFile: run.keepFile });
     return;
   }
   if (SWEPT_DEPS.has(deps)) return;
   SWEPT_DEPS.add(deps);
-  await sweepMessages(dir, deps);
+  await sweepAll(dir, deps);
 }
 
 export async function ensureMessagesDir(argv, deps, { dry = false } = {}) {
@@ -585,20 +652,20 @@ export async function ensureMessagesDir(argv, deps, { dry = false } = {}) {
   await assertCurrentFormat(dir, deps);
   const mDir = messagesDir(dir, deps);
   if (dry) {
-    const safe = await checkMessagesDirSafe(dir, deps);
+    const safe = await checkSubdirSafe(dir, 'messages', deps);
     if (!safe.ok && !safe.missing) fail('UNSAFE_MESSAGES_DIR', 7, 'Messages folder is unsafe');
     return mDir;
   }
   return withState(argv, deps, async ({ dir: sdir }) => {
     const smDir = messagesDir(sdir, deps);
-    let safe = await checkMessagesDirSafe(sdir, deps);
+    let safe = await checkSubdirSafe(sdir, 'messages', deps);
     if (safe.missing) {
       try {
         await deps.fs.mkdir(smDir, { mode: 0o700 });
       } catch (e) {
         if (e?.code !== 'EEXIST') fail('NOT_WRITABLE', 6, 'Cannot create messages directory');
       }
-      safe = await checkMessagesDirSafe(sdir, deps);
+      safe = await checkSubdirSafe(sdir, 'messages', deps);
     }
     if (!safe.ok) fail('UNSAFE_MESSAGES_DIR', 7, 'Messages folder is unsafe');
     return smDir;
