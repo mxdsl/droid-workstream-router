@@ -12,7 +12,7 @@ import {
   MAX_ATTEMPTS, NOT_ACCEPTED, UUID_RE, allNotArrivedReason, buildMessage, decide, exitOf, extractMessages,
   listDue, msgText, normalizeText, notArrivedReason, pathMod, processDue, refusalInfo, scanOutbox, sendOne,
 } from './delivery.mjs';
-import { findActiveMainProject, liveHandoff, parseIncoming, readSession, runDetach, runReceive } from './receive.mjs';
+import { findActiveMainProject, liveHandoffReservation, parseIncoming, readSession, runDetach, runReceive } from './receive.mjs';
 import { ModelError, flushModelCache, prepareModelSet, resolveModel, runModelSet } from './models.mjs';
 import {
   uninstallArgs, archiveSelfCommand, projectCloseCommand, readConfig,
@@ -498,7 +498,7 @@ export async function runCli(argv, deps = {}) {
       if (cmd === 'receive' && parsed.target.toLowerCase() !== ownId.toLowerCase()) {
         throw new StateError('WRONG_TARGET', EXIT.REJECTED, 'Message target does not match FACTORY_SESSION_ID');
       }
-      if (cmd === 'detach' && liveHandoff(await readSession(dir, ownId, d), d.now())) {
+      if (cmd === 'detach' && await liveHandoffReservation(dir, ownId, await readSession(dir, ownId, d), d.now(), d)) {
         throw new StateError('HANDOFF_IN_PROGRESS', EXIT.REJECTED, 'A handoff is in progress for this session');
       }
       ctx.ownId = ownId;

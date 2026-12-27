@@ -12,6 +12,14 @@ section to `## v<version>`.
 - Fixed: on Windows, the router finds `droid.exe` in a `PATH` entry that is written in double quotes.
 - Changed: `FACTORY_API_BASE_URL` with a query, a fragment or credentials is refused with `BAD_BASE`. A path prefix is
   still allowed.
+- Fixed: handing off a seat whose predecessor has not yet confirmed a main change now releases the predecessor from
+  the main it knows and finishes the pending main change instead of blocking it.
+- Fixed: when a new seat receives a work message, an answer or a release before the confirmation reply to
+  `wsr handoff confirm`, the router closes the confirmation so it is not retried or reported as failed later.
+- Fixed: `wsr handoff ask` now ends an expired handoff offer first, like `wsr handoff start` and `wsr handoff new`,
+  instead of refusing with `HANDOFF_OPEN`. With `--dry`, it writes nothing.
+- Fixed: a completed main-handoff reservation whose switch already happened no longer blocks `wsr uninstall` or
+  `wsr detach`.
 
 ## v2.12.0
 

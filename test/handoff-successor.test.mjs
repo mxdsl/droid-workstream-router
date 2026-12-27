@@ -10,11 +10,12 @@ import { handoffConfirmCommand } from '../workstream-router/bin/handoff.mjs';
 import { FORMAT_VERSION, STATE_DIR_NAME } from '../workstream-router/bin/state.mjs';
 import { buildMessage, buildReply, pathMod } from '../workstream-router/bin/delivery.mjs';
 import { writeHandoffRequest } from './helpers/handoff-request.mjs';
+import { openMainByHand, switchByHand } from './helpers/main-handoff.mjs';
 import { OS_LOCK } from './helpers/platform.mjs';
 import { reuseSetup } from './helpers/reuse-setup.mjs';
 import { assertStateInTemp, normPath } from '../test-helpers/state-paths.mjs';
 import { installedRouter } from '../test-helpers/installed-plugin.mjs';
-import { readJson } from '../test-helpers/json-files.mjs';
+import { readJson, writeJson } from '../test-helpers/json-files.mjs';
 import {
   fixedPrefixUid as uid,
   makeFakeFetch,
@@ -1317,6 +1318,76 @@ test('handoff S6e: WORK or ANSWER from main in CONFIRMED sets membership and acc
   });
 });
 
+test('handoff S6e2: WORK, ANSWER or RELEASE before the ACK also settles HANDOFF_OK: nothing is resent, no later failure, a late ACK changes nothing', { timeout: CASE_MS }, async () => {
+  for (const typ of ['WORK', 'ANSWER', 'RELEASE']) {
+    await withTempWorkspace(async (ws) => {
+      const ctx = await driveHandoff(ws, { phase: 'CONFIRMED' });
+      const { routes, proj, seat, mainId, succId, okEventId, clock } = ctx;
+      const okFile = outboxFilePath(ws.succHome, okEventId);
+      assert.equal((await readJson(okFile)).endState, null, `${typ}: HANDOFF_OK must be open first`);
+
+      const msg = buildMessage({
+        typ, eventId: uid(920), projectId: proj.projectId, from: mainId, target: succId, roleId: seat.roleId, name: proj.name,
+        text: typ === 'RELEASE' ? `project=${proj.name}` : `first ${typ} after switch`,
+      }).body;
+      const r = await deliverText(ws.succHome, ws.workDir, succId, msg, { routes, clock, uuidStart: 925 });
+      assert.equal(r.code, EXIT.OK, `${typ}: ${JSON.stringify(r.err)}`);
+      const settled = await readJson(okFile);
+      assert.equal(settled.state, 'DONE', typ);
+      assert.equal(settled.endState, 'CONFIRMED', typ);
+
+      clock.t += 61 * MIN;
+      const eStatus = makeEnv(ws.succHome, { routes, env: { FACTORY_SESSION_ID: succId }, clock, uuidStart: 930 });
+      assert.equal(await runCli(['status'], eStatus.deps), EXIT.OK, `${typ}: ${eStatus.out.join('\n')}`);
+      assert.equal(eStatus.posts().length, 0, typ);
+
+      const sessBefore = await readJson(sessFilePath(ws.succHome, succId));
+      const lateAck = buildReply({ typ: 'ACK', ref: okEventId, from: mainId, target: succId });
+      const rLate = await deliverText(ws.succHome, ws.workDir, succId, lateAck, { routes, clock, uuidStart: 935 });
+      assert.equal(rLate.code, EXIT.OK, `${typ}: ${JSON.stringify(rLate.err)}`);
+      assert.equal((await readJson(okFile)).endState, 'CONFIRMED', typ);
+      const sessAfter = await readJson(sessFilePath(ws.succHome, succId));
+      assert.deepEqual(sessAfter.membership ?? null, sessBefore.membership ?? null, typ);
+    });
+  }
+});
+
+test('handoff ask ends an expired offer first, like start and new; --dry writes nothing; an offer before its deadline still refuses', { timeout: CASE_MS }, async () => {
+  await withTempWorkspace(async (ws) => {
+    const clock = { t: T0 };
+    const ctx = await driveHandoff(ws, { phase: 'START', clock });
+    const { routes, mainId, seat, projFile, mainStateDir, handoffId, until } = ctx;
+    const ask = async (extra = []) => {
+      const e = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: mainId }, clock, uuidStart: 940 });
+      const argv = ['handoff', 'ask', seat.name, ...extra];
+      assertStateInTemp(ws.mainHome, argv, e.deps);
+      return { code: await runCli(argv, e.deps), e };
+    };
+
+    clock.t = Date.parse(until) - 1;
+    const early = await ask(['--dry']);
+    assert.equal(early.code, EXIT.REJECTED);
+    assert.match(early.e.err.join('\n'), /^HANDOFF_OPEN:/m);
+
+    clock.t = Date.parse(until) + 1000;
+    const before = await hashStateDir(mainStateDir);
+    const dry = await ask(['--dry']);
+    assert.equal(dry.code, EXIT.OK, JSON.stringify(dry.e.err));
+    assert.deepEqual(await hashStateDir(mainStateDir), before, '--dry must write nothing');
+    assert.equal(dry.e.posts().length, 0);
+
+    const real = await ask();
+    assert.equal(real.code, EXIT.PENDING, JSON.stringify(real.e.err));
+    assert.match(real.e.out.join('\n'), /passcode=handoff-/);
+    const p = await readJson(projFile);
+    const h = p.handoffs.find((x) => x.handoffId === handoffId);
+    assert.equal(h.state, 'DISCARDED');
+    assert.equal(h.reason, 'DEADLINE');
+    assert.equal(p.slots[0].events.find((ev) => ev.typ === 'HANDOFF').endState, 'FAILED(DEADLINE)');
+    assert.equal(typeof p.slots[0].request?.passcode, 'string');
+  });
+});
+
 test('handoff S6f: confirm after HANDOFF_OK ends without decisive reply creates E2; NACK DAMAGED on E1 then deadline end -> confirm creates E2, ACK on E2 grants membership (R3, M-confirm-damaged)', { timeout: CASE_MS }, async () => {
   // 1) Plain deadline end without any reply -> confirm creates E2
   await withTempWorkspace(async (ws) => {
@@ -1516,6 +1587,49 @@ test('handoff S14b: lock breakpoint race — handoff appearing between pre-check
       assert.equal(code, EXIT.REJECTED, `${argv[0]}: expected exit 7 under lock (M-reserve-prelock-only), got ${code}: ${JSON.stringify(e.err)}`);
       assert.match(e.err.join('\n'), /^HANDOFF_IN_PROGRESS:/m, `${argv[0]}: expected HANDOFF_IN_PROGRESS`);
       assert.equal(e.calls.filter((c) => c.method === 'POST' || c.method === 'DELETE').length, 0, `${argv[0]}: must send 0 mutating HTTP`);
+    });
+  }
+});
+
+test('a main reservation whose handoff has switched no longer blocks uninstall or detach; one that has not switched still does', { timeout: CASE_MS }, async () => {
+  for (const switched of [true, false]) {
+    await withTempWorkspace(async (ws) => {
+      const clock = { t: T0 };
+      const { routes, mainStateDir, projFile, mainId } = await driveHandoff(ws, { phase: 'START', clock });
+      const newMain = uid(4), at = new Date(clock.t).toISOString();
+      const proj = await readJson(projFile);
+      await writeJson(projFile, { ...proj, slots: [], handoffs: [] });
+      const { handoffId, seq } = await openMainByHand({ stateDir: mainStateDir, successorId: newMain, at });
+      if (switched) await switchByHand({ stateDir: mainStateDir, successorId: newMain, handoffId, at });
+      await writeJson(projFile, { ...(await readJson(projFile)), status: 'CLOSED', closedAt: at });
+      const sessFile = sessFilePath(ws.mainHome, newMain);
+      await writeJson(sessFile, {
+        formatVersion: FORMAT_VERSION,
+        handoff: {
+          kind: 'main', handoffId, seq, projectId: proj.projectId, roleId: proj.main.roleId, mainSessionId: mainId,
+          mainHost: COMP_MAIN, projectName: proj.name, until: at, phase: 'CONFIRMED', record: null, ok: [],
+        },
+      });
+      // The former seat is still a member; only the reservation is under test.
+      for (const name of await fsp.readdir(path.dirname(sessFile))) {
+        if (name !== path.basename(sessFile)) await fsp.rm(path.join(path.dirname(sessFile), name));
+      }
+
+      const label = switched ? 'switched' : 'not switched';
+      const eDet = makeEnv(ws.mainHome, { routes, env: { FACTORY_SESSION_ID: newMain }, clock });
+      assertStateInTemp(ws.mainHome, ['detach'], eDet.deps);
+      assert.equal(await runCli(['detach'], eDet.deps), switched ? EXIT.OK : EXIT.REJECTED, `${label} detach: ${JSON.stringify(eDet.err)}`);
+      if (!switched) assert.match(eDet.err.join('\n'), /^HANDOFF_IN_PROGRESS:/m);
+
+      let execCalls = 0;
+      const fd = withFakeDroid();
+      const eUn = makeEnv(ws.mainHome, {
+        routes, env: { FACTORY_SESSION_ID: uid(5), PATH: fd.envPath }, clock, fsOverrides: fd.fsOverrides,
+        extraDeps: { execFile: async () => { execCalls += 1; return { stdout: 'ok', stderr: '' }; } },
+      });
+      assertStateInTemp(ws.mainHome, ['uninstall'], eUn.deps);
+      assert.equal(await runCli(['uninstall'], eUn.deps), switched ? EXIT.OK : EXIT.REJECTED, `${label} uninstall: ${JSON.stringify(eUn.err)}`);
+      assert.equal(execCalls, switched ? 1 : 0, label);
     });
   }
 });

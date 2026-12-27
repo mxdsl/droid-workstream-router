@@ -57,6 +57,18 @@ export function isHandoffLive(u, now) {
 }
 export const liveHandoff = (s, now) => (isHandoffLive(s?.handoff, now) ? s.handoff : null);
 
+export async function isMainReservationCompleted(dir, sid, u, d) {
+  if (u?.kind !== 'main' || !UUID_RE.test(u.projectId ?? '')) return false;
+  const p = await readProjectRecord(dir, u.projectId, d);
+  if (!p || !eqId(p.main?.sessionId, sid)) return false;
+  return (p.handoffs ?? []).some((h) => h.kind === 'main' && eqId(h.handoffId, u.handoffId) && h.state === 'SWITCHED' && eqId(h.to, sid));
+}
+
+export async function liveHandoffReservation(dir, sid, sess, now, d) {
+  const u = liveHandoff(sess, now);
+  return u && (await isMainReservationCompleted(dir, sid, u, d)) ? null : u;
+}
+
 export function parseIncoming(raw) {
   const lines = normalizeText(raw).split('\n');
   const hdr = parseHeader(lines[0]);
@@ -497,7 +509,7 @@ export async function runReceive(ctx, io) {
     }
     if (dec.action !== 'accept') return dec;
     const swMember = cur?.membership ?? dec.membership;
-    if (dec.mainSwitch && dec.clearHandoff) {
+    if (dec.clearHandoff) {
       await settleHandoffOk(sdir, cur?.handoff?.ok, d);
     }
     let redirectedIds = [];
@@ -543,11 +555,11 @@ export async function runReceive(ctx, io) {
 export async function runDetach(ctx, { out, safeText }) {
   const { dir, ownId, deps: d } = ctx;
   const cur = await readSession(dir, ownId, d);
-  if (liveHandoff(cur, d.now())) throw new StateError('HANDOFF_IN_PROGRESS', 7, 'A handoff is in progress for this session');
+  if (await liveHandoffReservation(dir, ownId, cur, d.now(), d)) throw new StateError('HANDOFF_IN_PROGRESS', 7, 'A handoff is in progress for this session');
   if (!cur?.membership) { out('detach: no active membership'); return 0; }
   const prev = await withState(ctx.argv, d, async ({ dir: sdir }) => {
     const s = await readSession(sdir, ownId, d), now = d.now();
-    if (liveHandoff(s, now)) throw new StateError('HANDOFF_IN_PROGRESS', 7, 'A handoff is in progress for this session');
+    if (await liveHandoffReservation(sdir, ownId, s, now, d)) throw new StateError('HANDOFF_IN_PROGRESS', 7, 'A handoff is in progress for this session');
     if (!s?.membership) return null;
     await updateJson(sessionPath(sdir, ownId, d), (p) => ({
       membership: null,
