@@ -28,7 +28,7 @@ import {
   confirmSeatLocally, handleSlotReply, listDueSlots, lookupTemplate, noteModelChange, processDueSlots,
   scanSlotEvents, teamAddCommand, teamManageCommand,
 } from './team.mjs';
-import { TICK_BUDGET_MS, listDryDueItems, runPreCommandMaintenance, runTick } from './maintenance.mjs';
+import { TICK_BUDGET_MS, listDryDueItems, runPreCommandMaintenance, runTick, takeAllHeldLocked } from './maintenance.mjs';
 import { defaultUpdateCheck, maybeUpdateNotice, runUpdateCheck, installedPluginId } from './update-check.mjs';
 
 export { TICK_BUDGET_MS, UsageError };
@@ -278,13 +278,17 @@ const eventHead = (ev) => `${safeText(ev.eventId)} ${safeText(ev.typ ?? 'MSG')} 
 function formatEventLine(ev, now, sentIsSuccess = false) {
   const head = eventHead(ev);
   if (ev.endState) {
+    const suffix = ev.foreign && ev.sentBy ? ` (sent by session ${safeText(ev.sentBy)})` : '';
     if (sentIsSuccess) {
       const ref = ev.refusal ?? refusalInfo(ev);
       if (ref) {
-        return `${head}not sent: ${safeText(ref.reason)}.${ref.alreadyReported ? ' Already reported when you sent it.' : ''}`;
+        const already = ref.alreadyReported
+          ? (ev.foreign ? ' Already reported when it was sent.' : ' Already reported when you sent it.')
+          : '';
+        return `${head}not sent: ${safeText(ref.reason)}.${already}${suffix}`;
       }
     }
-    return `${head}${safeText(ev.endState)}${ev.endState === 'PROVEN_IN_HISTORY' ? ' (without processing confirmation)' : ''}`;
+    return `${head}${safeText(ev.endState)}${ev.endState === 'PROVEN_IN_HISTORY' ? ' (without processing confirmation)' : ''}${suffix}`;
   }
   const retry = decide(ev, now).nextRetryAt;
   return `${head}open until ${safeText(ev.deadlineAt ?? '-')}${retry ? `, retry after ${safeText(retry)}` : ''}`;
@@ -471,7 +475,12 @@ export async function runCli(argv, deps = {}) {
       }
     } else if (cmd === 'uninstall') {
       ctx.pluginId = await installedPluginId(dir, d);
-      const uPlan = await uninstallCommand(ctx, { dry: opts.dry });
+      const uPlan = await uninstallCommand(ctx, {
+        dry: opts.dry,
+        takeHeld: async (sdir) => {
+          for (const rep of await takeAllHeldLocked(sdir, ctx)) reportLine(formatEventLine(rep, d.now(), d.sentIsSuccess));
+        },
+      });
       if (uPlan.blockers.blocked) rejectUninstall(uPlan.blockers);
       if (!uPlan.program) {
         d.err(errLine('uninstall: droid program not found in PATH')); return EXIT.FAIL;
@@ -534,6 +543,8 @@ export async function runCli(argv, deps = {}) {
       updateNoticeShown = true;
     }
     ctx.format = format;
+    const reportKey = (ev) => (ev?.eventId && ev?.endState ? `${ev.eventId.toLowerCase()}:${ev.endState}` : null);
+    const printedReports = new Set();
     const reportLine = (line) => { if (opts.json) d.err(errLine(line)); else out(line); };
     const reportPartial = (items, err) => {
       if (Array.isArray(items)) for (const ev of items) reportLine(formatEventLine(ev, d.now(), d.sentIsSuccess));
@@ -546,7 +557,11 @@ export async function runCli(argv, deps = {}) {
       cmd,
       ownId,
       parsed,
-      onReport: (r) => reportLine(formatEventLine(r, d.now(), d.sentIsSuccess)),
+      onReport: (r) => {
+        const k = reportKey(r);
+        if (k) printedReports.add(k);
+        reportLine(formatEventLine(r, d.now(), d.sentIsSuccess));
+      },
       onHint: (h) => reportLine(h),
       onReportPartial: reportPartial,
       onFlushRest: (err) => d.err(errLine(`${err.code}: ${err.message}`)),
@@ -634,7 +649,11 @@ export async function runCli(argv, deps = {}) {
         out(res.ok ? `model set: ok modelId=${safeText(res.modelId)}` : `model set: MODEL_FAILED(${safeText(res.cause)})`);
       }
     } else if (cmd === 'receive') {
-      const io = { out, err: (l) => d.err(errLine(l)), safeText, formatEventLine, redact: (v) => redact(v, key) };
+      const outEvent = (ev) => {
+        const k = reportKey(ev);
+        if (!k || !printedReports.has(k)) out(formatEventLine(ev, d.now()));
+      };
+      const io = { out, outEvent, err: (l) => d.err(errLine(l)), safeText, formatEventLine, redact: (v) => redact(v, key) };
       ctx.confirmSeat = confirmSeatLocally;
       const okMsg = parsed.kind === 'msg' && !parsed.damaged;
       const recvRes = (parsed.kind === 'reply' ? await handleSlotReply(ctx, io)
@@ -807,7 +826,9 @@ export async function runCli(argv, deps = {}) {
       if (opts.json) outJson({ closed: true, projectId: r.projectId });
       else out(`close: project "${safeText(r.name)}" closed`);
     } else if (cmd === 'uninstall') {
-      const r = await commitCommand(); if (r.blocked) rejectUninstall(r.blockers);
+      let r;
+      try { r = await commitCommand(); } catch (err) { reportPartial(err?.reports, err); throw err; }
+      if (r.blocked) rejectUninstall(r.blockers);
       emitLines(r.stdout, (l) => reportLine(safeText(l)));
       emitLines(r.stderr, (l) => d.err(errLine(l)));
       cmdExit = r.ok ? EXIT.OK : EXIT.FAIL;

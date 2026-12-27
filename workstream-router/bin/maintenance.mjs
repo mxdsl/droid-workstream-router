@@ -4,7 +4,7 @@ import {
 } from './state.mjs';
 import {
   MAX_DUE_RETRIES, filterUnblockedOutbox, finalizeBlockedOutbox,
-  listDue, reportExitOf, scanOutbox, selectDue, takeHeldReports,
+  listDue, reportExitOf, scanOutbox, selectDue, takeHeldReports, takeHeldReportsLocked,
 } from './delivery.mjs';
 import { ModelError } from './models.mjs';
 import {
@@ -17,10 +17,22 @@ import {
   processSuccessorHandoffs, takeArchiveHints, takeMainSwitchHints, takeSuccessorHandoffHints,
 } from './handoff.mjs';
 import {
-  listDueSlots, needsRestart, processNotices, processRestarts, takeHeldSlotReports,
+  listDueSlots, needsRestart, processNotices, processRestarts,
+  takeHeldSlotReports, takeHeldSlotReportsLocked,
 } from './team.mjs';
 
 export const TICK_BUDGET_MS = 20000;
+
+export async function takeAllHeldLocked(sdir, ctx) {
+  const uCtx = { ...ctx, cmd: 'uninstall', takeAll: true };
+  const out = await takeHeldReportsLocked(sdir, uCtx);
+  try {
+    return [...out, ...await takeHeldSlotReportsLocked(sdir, uCtx)];
+  } catch (err) {
+    if (err && typeof err === 'object') err.reports = [...out, ...(err.reports ?? [])];
+    throw err;
+  }
+}
 
 export async function listDryDueItems(ctx, { cmd }) {
   const d = ctx.deps;
@@ -47,6 +59,7 @@ export async function runPreCommandMaintenance(
   ctx,
   { cmd, ownId, parsed, onReport, onHint, onReportPartial, onFlushRest },
 ) {
+  ctx = { ...ctx, cmd: cmd ?? ctx.cmd, ownId: ownId ?? ctx.ownId ?? '' };
   const d = ctx.deps;
   const dir = ctx.dir;
   const reports = [];
@@ -63,9 +76,7 @@ export async function runPreCommandMaintenance(
         ctx.outbox = await scanOutbox(dir, d);
       }
       if (cmd === 'uninstall') {
-        // A report saved since the command's first read must not wait: there may be no next command.
         let cur = await scanOutbox(dir, d);
-        reports.push(...await takeHeldReports({ ...ctx, outbox: cur }));
         let due = selectDue(await filterUnblockedOutbox(dir, cur, d), d.now(), { checkProjectId: true });
         const dueAtStart = due.deadlines.length + due.firsts.length + due.retries.length;
         const maxPasses = Math.ceil(dueAtStart / MAX_DUE_RETRIES) + 1;
@@ -85,7 +96,6 @@ export async function runPreCommandMaintenance(
           due = selectDue(await filterUnblockedOutbox(dir, cur, d), d.now(), { checkProjectId: true });
         }
         ctx.outboxRetriesUsed = outboxRetriesUsed;
-        reports.push(...await takeHeldSlotReports(ctx));
         try {
           const r2 = await d.processDueSlots(ctx);
           if (Array.isArray(r2)) reports.push(...r2);

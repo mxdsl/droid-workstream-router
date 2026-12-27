@@ -590,10 +590,11 @@ async function prepareUninstall(ctx) {
 }
 
 function runUninstall(ctx) {
-  const { deps: d, pluginId, uninstall: { program } } = ctx;
+  const { deps: d, pluginId, takeHeld, uninstall: { program } } = ctx;
   return withState(ctx.argv, d, async ({ dir: sdir }) => {
     const blockers = await scanUninstallBlockers(sdir, d);
     if (blockers.blocked) return { blocked: true, blockers };
+    if (takeHeld) await takeHeld(sdir);
     const env = Object.fromEntries(Object.entries(d.env ?? {})
       .filter(([k]) => !/^FACTORY_API_KEY$/i.test(k)));
     try {

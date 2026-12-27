@@ -3,7 +3,7 @@ import {
   FORMAT_VERSION, StateError, isPlainObject, isProjectOpen, outboxEventPath, readJsonOrNull, readOutboxRecord, readProjectRecord,
   readSessionRecord, scanProjectRecords, sessionPath, updateJson, withState, writeJsonAtomic,
 } from './state.mjs';
-import { UUID_RE, applyReply, buildMessage, buildReply, exitOf, normalizeText, parseHeader, runAttempt, scanOutbox } from './delivery.mjs';
+import { UUID_RE, applyReply, buildMessage, buildReply, exitOf, normalizeText, outboxOwnerOf, parseHeader, recordReply, runAttempt, scanOutbox } from './delivery.mjs';
 
 const FROM_RE = /^From "(.+)" \(Workstream-Router\)$/;
 const NACK_BODY_RE = /^reason=([A-Z_]{1,32})(?: project=([^\n]+))?$/;
@@ -303,7 +303,7 @@ export async function sendReply(rest, target, replyText, stored, err) {
   }
 }
 
-async function handleReply(ctx, reply, { out, safeText, formatEventLine }) {
+async function handleReply(ctx, reply, { out, outEvent, safeText, formatEventLine }) {
   const { dir, ownId, deps: d } = ctx;
   const evPre = await readJsonOrNull(d.fs, outboxEventPath(dir, reply.ref, d));
   if (evPre !== null && evPre.formatVersion !== FORMAT_VERSION) throw new StateError('FORMATVERSION', 5, 'Unsupported format version');
@@ -315,6 +315,11 @@ async function handleReply(ctx, reply, { out, safeText, formatEventLine }) {
     const curEv = await readJsonOrNull(d.fs, outboxEventPath(sdir, reply.ref, d));
     if (curEv !== null && curEv.formatVersion !== FORMAT_VERSION) throw new StateError('FORMATVERSION', 5, 'Unsupported format version');
     if (curEv === null || !eqId(curEv.target?.sessionId, reply.from)) return { ev: null, detached: null, handoffMsg: null };
+    const clearPending = async (ev) => {
+      if (!ev?.reportPending || !eqId(outboxOwnerOf(ev), ownId)) return ev;
+      const { reportPending: _rp, ...rest } = ev;
+      await writeJsonAtomic(outboxEventPath(sdir, ev.eventId, d), rest, d); return rest;
+    };
     if (curEv.typ === 'HANDOFF_OK') {
       const u = liveHandoff(await readSession(sdir, ownId, d), d.now());
       let msg = null;
@@ -334,25 +339,27 @@ async function handleReply(ctx, reply, { out, safeText, formatEventLine }) {
           msg = "handoff: the main's router no longer knows handoffs; wait for a message from the main";
         }
       }
-      return { ev: await applyReply(sdir, reply.ref, { typ: reply.typ, reason: reply.reason }, d), detached: null, handoffMsg: msg };
+      return { ev: await clearPending(await applyReply(sdir, reply.ref, { typ: reply.typ, reason: reply.reason }, d)), detached: null, handoffMsg: msg };
     }
-    const updated = await applyReply(sdir, reply.ref, { typ: reply.typ, reason: reply.reason }, d);
     let cleared = null;
-    if (updated && reply.typ === 'NACK' && reply.reason === 'UNASSIGNED') {
+    if (reply.typ === 'NACK' && reply.reason === 'UNASSIGNED') {
       const m = (await readSession(sdir, ownId, d))?.membership;
-      const hdr = parseHeader(updated.header);
+      const hdr = parseHeader(curEv.header);
       // Only a refusal for a message sent under the current membership detaches; an old or project-less event must not clear a newer one.
       if (m && eqId(m.mainSessionId, reply.from) && hdr?.kind === 'msg' && eqId(hdr.from, ownId)
         && hdr.projectId !== '-' && hdr.roleId !== '-' && eqId(hdr.projectId, m.projectId) && eqId(hdr.roleId, m.roleId)) {
         cleared = m;
-        await updateJson(sessionPath(sdir, ownId, d), () => ({ membership: null }), d);
       }
     }
-    return { ev: updated, detached: cleared, handoffMsg: null };
+    const raw = recordReply(curEv, { typ: reply.typ, reason: reply.reason }, d.now());
+    const updated = cleared && !curEv.endState && raw.endState && exitOf(raw) > 0 ? { ...raw, reportPending: true } : raw;
+    await writeJsonAtomic(outboxEventPath(sdir, reply.ref, d), updated, d);
+    if (cleared) await updateJson(sessionPath(sdir, ownId, d), () => ({ membership: null }), d);
+    return { ev: await clearPending(updated), detached: cleared, handoffMsg: null };
   });
   if (handoffMsg) out(safeText(handoffMsg));
   if (detached) out(safeText(`receive: project membership "${detached.projectName ?? detached.projectId}" removed (UNASSIGNED)`));
-  if (ev) { out(formatEventLine(ev, d.now())); return { exit: exitOf(ev), consumed: true }; }
+  if (ev) { if (outEvent) outEvent(ev); else out(formatEventLine(ev, d.now())); return { exit: exitOf(ev), consumed: true }; }
   out(safeText(`receive: unknown ref=${reply.ref}`));
   return { exit: 0, consumed: false };
 }
@@ -526,7 +533,7 @@ export async function runReceive(ctx, io) {
         const curEv = await readJsonOrNull(d.fs, outboxEventPath(sdir, qid, d));
         if (!curEv || curEv.endState || curEv.state !== 'PLANNED' || curEv.attempts?.length) continue;
         if (curEv.formatVersion !== FORMAT_VERSION) throw new StateError('FORMATVERSION', 5, 'Unsupported format version');
-        await runAttempt(sdir, curEv, rest, d, { now: d.now() });
+        await runAttempt(sdir, curEv, rest, d, { now: d.now(), holdReports: true });
       }
     });
   }

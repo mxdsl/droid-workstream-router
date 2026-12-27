@@ -453,15 +453,15 @@ test('F47: sends to 3 targets with one 404 -> 3 events, +10/+20 TARGET_GONE exit
     assert.equal((await makeEnv(tmp, { routes, clock }).readEvents()).length, 3);
 
     clock.t += 10 * MIN;
-    assert.equal(await runCli(['status'], makeEnv(tmp, { routes, clock }).deps), EXIT.OK);
+    assert.equal(await runCli(['status'], makeEnv(tmp, { routes, clock, env: { FACTORY_SESSION_ID: ownId } }).deps), EXIT.OK);
 
     clock.t += 10 * MIN;
-    const e20 = makeEnv(tmp, { routes, clock });
+    const e20 = makeEnv(tmp, { routes, clock, env: { FACTORY_SESSION_ID: ownId } });
     assert.equal(await runCli(['status'], e20.deps), EXIT.FAIL);
     assert.match(e20.out.join('\n'), /Worker 2.*FAILED\(TARGET_GONE\)/);
 
     clock.t += 40 * MIN;
-    const e60 = makeEnv(tmp, { routes, clock });
+    const e60 = makeEnv(tmp, { routes, clock, env: { FACTORY_SESSION_ID: ownId } });
     assert.equal(await runCli(['status'], e60.deps), EXIT.UNPROVEN);
     const events = await e60.readEvents();
     assert.equal(events.length, 3);

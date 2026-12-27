@@ -594,7 +594,7 @@ test('closing project with an open outbox message reports FAILED(CLOSING) once w
       endState: null,
     });
 
-    const e1 = makeEnv(ws.home, { routes: {} });
+    const e1 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
     assertStateInTemp(ws.root, ['status'], e1.deps);
     assert.equal(await runCli(['status'], e1.deps), EXIT.FAIL);
     assert.equal(
@@ -608,7 +608,7 @@ test('closing project with an open outbox message reports FAILED(CLOSING) once w
     assert.equal(after1.endState, 'FAILED(CLOSING)');
     assert.equal(Object.hasOwn(after1, 'reportPending'), false);
 
-    const e2 = makeEnv(ws.home, { routes: {} });
+    const e2 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
     assertStateInTemp(ws.root, ['status'], e2.deps);
     assert.equal(await runCli(['status'], e2.deps), EXIT.OK);
     assert.equal(countLinesMatching(e2.out, (l) => l.includes(evId) || l.includes('FAILED(CLOSING)')), 0);
@@ -634,7 +634,7 @@ test('closing project with an open outbox message reports FAILED(CLOSING) once w
       endState: null,
     });
 
-    const e1 = makeEnv(ws.home, { routes: {} });
+    const e1 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
     assertStateInTemp(ws.root, ['status', '--json'], e1.deps);
     assert.equal(await runCli(['status', '--json'], e1.deps), EXIT.FAIL);
     assert.deepEqual(JSON.parse(e1.out.join('\n')), { events: [] });
@@ -678,7 +678,7 @@ test('partial write failure inside finalizeBlockedOutbox preserves and reports a
 
     let outboxRenames = 0;
     const outboxDir = normPath(path.join(ws.stateDir, 'outbox'));
-    const eFail = makeEnv(ws.home, {
+    const eFail = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId },
       routes: {},
       fsOverrides: {
         rename: async (orig, src, dst) => {
@@ -701,7 +701,7 @@ test('partial write failure inside finalizeBlockedOutbox preserves and reports a
     );
     assert.equal(countLinesMatching(eFail.out, (l) => l.includes(ev2Id)), 0);
 
-    const eNext = makeEnv(ws.home, { routes: {} });
+    const eNext = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
     assertStateInTemp(ws.root, ['status'], eNext.deps);
     assert.equal(await runCli(['status'], eNext.deps), EXIT.FAIL);
     assert.equal(countLinesMatching(eNext.out, (l) => l.includes(ev1Id)), 0);
@@ -742,7 +742,7 @@ test('later error in runPreCommandMaintenance preserves and reports already-fina
       endState: null,
     });
 
-    const eFail = makeEnv(ws.home, { routes: {}, env: { FACTORY_API_KEY: '' } });
+    const eFail = makeEnv(ws.home, { routes: {}, env: { FACTORY_API_KEY: '', FACTORY_SESSION_ID: childId } });
     assertStateInTemp(ws.root, ['status'], eFail.deps);
     assert.equal(await runCli(['status'], eFail.deps), EXIT.FAIL);
     assert.match(eFail.err.join('\n'), /NO_KEY/);
@@ -752,7 +752,7 @@ test('later error in runPreCommandMaintenance preserves and reports already-fina
       `blocked failure finalized before NO_KEY must be reported via onReportPartial, got: ${JSON.stringify(eFail.out)}`,
     );
 
-    const eNext = makeEnv(ws.home, {
+    const eNext = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId },
       routes: { [`POST ${msgsPath(uid(9))}`]: { status: 200, json: { ok: true } } },
     });
     assertStateInTemp(ws.root, ['status'], eNext.deps);
@@ -807,12 +807,12 @@ test('runPreCommandMaintenance with holdReports true persists reportPending and 
     assert.equal(heldDisk.endState, 'FAILED(CLOSING)');
     assert.equal(heldDisk.reportPending, true);
 
-    const e1 = makeEnv(ws.home, { routes: {} });
+    const e1 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
     assertStateInTemp(ws.root, ['status'], e1.deps);
     assert.equal(await runCli(['status'], e1.deps), EXIT.FAIL);
     assert.equal(countLinesMatching(e1.out, (l) => l.includes(evId) && l.includes('FAILED(CLOSING)')), 1);
 
-    const e2 = makeEnv(ws.home, { routes: {} });
+    const e2 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
     assertStateInTemp(ws.root, ['status'], e2.deps);
     assert.equal(await runCli(['status'], e2.deps), EXIT.OK);
     assert.equal(countLinesMatching(e2.out, (l) => l.includes(evId)), 0);
@@ -878,7 +878,7 @@ test('runPreCommandMaintenance with holdReports true persists reportPending and 
     }));
     assert.deepEqual(partialItems, []);
 
-    const eNext = makeEnv(ws.home, { routes: {} });
+    const eNext = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
     assertStateInTemp(ws.root, ['status'], eNext.deps);
     assert.equal(await runCli(['status'], eNext.deps), EXIT.FAIL);
     assert.equal(countLinesMatching(eNext.out, (l) => l.includes(uid(541)) && l.includes('FAILED(CLOSING)')), 1);
@@ -917,13 +917,13 @@ test('background tick followed by status reports a closing-project failure once 
     assert.equal(afterTick.endState, 'FAILED(CLOSING)');
     assert.equal(afterTick.reportPending, true);
 
-    const e1 = makeEnv(ws.home, { routes: {} });
+    const e1 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
     assertStateInTemp(ws.root, ['status'], e1.deps);
     assert.equal(await runCli(['status'], e1.deps), EXIT.FAIL);
     assert.equal(countLinesMatching(e1.out, (l) => l.includes(evId) && l.includes('FAILED(CLOSING)')), 1);
     assert.equal(Object.hasOwn(await readJson(filePath), 'reportPending'), false);
 
-    const e2 = makeEnv(ws.home, { routes: {} });
+    const e2 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
     assertStateInTemp(ws.root, ['status'], e2.deps);
     assert.equal(await runCli(['status'], e2.deps), EXIT.OK);
     assert.equal(countLinesMatching(e2.out, (l) => l.includes(evId)), 0);
@@ -954,7 +954,7 @@ test('project blocked between finalizeBlockedOutbox and processDue reports FAILE
 
       let closedInRace = false;
       const locksPath = normPath(path.join(ws.stateDir, 'locks'));
-      const e1 = makeEnv(ws.home, {
+      const e1 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId },
         routes: { '*': { status: 200, json: { ok: true } } },
         fsOverrides: {
           lstat: async (orig, p, ...r) => {
@@ -981,7 +981,7 @@ test('project blocked between finalizeBlockedOutbox and processDue reports FAILE
       assert.equal(saved.endState, 'FAILED(CLOSING)');
       assert.equal(Object.hasOwn(saved, 'reportPending'), false);
 
-      const e2 = makeEnv(ws.home, { routes: {} });
+      const e2 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
       assertStateInTemp(ws.root, ['status'], e2.deps);
       assert.equal(await runCli(['status'], e2.deps), EXIT.OK);
       assert.equal(countLinesMatching(e2.out, (l) => l.includes(evId)), 0);
@@ -1024,7 +1024,7 @@ test('project blocked between finalizeBlockedOutbox and processDue holds reportP
       assert.equal(afterTick.endState, 'FAILED(CLOSING)');
       assert.equal(afterTick.reportPending, true, `${dc.name}: tick finishBlocked must persist reportPending: true`);
 
-      const e1 = makeEnv(ws.home, { routes: {} });
+      const e1 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
       assertStateInTemp(ws.root, ['status'], e1.deps);
       assert.equal(await runCli(['status'], e1.deps), EXIT.FAIL);
       assert.equal(
@@ -1034,7 +1034,7 @@ test('project blocked between finalizeBlockedOutbox and processDue holds reportP
       );
       assert.equal(Object.hasOwn(await readJson(filePath), 'reportPending'), false);
 
-      const e2 = makeEnv(ws.home, { routes: {} });
+      const e2 = makeEnv(ws.home, { env: { FACTORY_SESSION_ID: childId }, routes: {} });
       assertStateInTemp(ws.root, ['status'], e2.deps);
       assert.equal(await runCli(['status'], e2.deps), EXIT.OK);
       assert.equal(countLinesMatching(e2.out, (l) => l.includes(evId)), 0);

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { RestError, UNSAFE_CHAR_RE } from './rest.mjs';
 import {
-  FORMAT_VERSION, StateError, mayWrite, outboxEventPath, pathMod,
+  FORMAT_VERSION, StateError, eqId, mayWrite, outboxEventPath, pathMod,
   readOutboxRecord, readProjectRecord, scanOutboxRecords, withState, writeJsonAtomic,
 } from './state.mjs';
 
@@ -10,6 +10,7 @@ export { pathMod };
 export const ATTEMPT_SPACING_MS = 10 * 60 * 1000;
 export const MAX_ATTEMPTS = 3;
 export const DEADLINE_MS = 60 * 60 * 1000;
+export const OWNER_GRACE_MS = 24 * 60 * 60 * 1000;
 export const MAX_DUE_RETRIES = 10;
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -187,10 +188,11 @@ export async function runAttempt(dir, event, rest, deps, { save, now: attemptNow
   const firstAttemptAt = k === 1 ? at : event.firstAttemptAt;
   const deadlineAt = k === 1 ? new Date(now.getTime() + DEADLINE_MS).toISOString() : event.deadlineAt;
   const write = save ?? ((ev) => writeJsonAtomic(outboxEventPath(dir, event.eventId, deps), ev, deps));
+  const shouldHold = (ev) => (typeof holdReports === 'function' ? holdReports(ev) : Boolean(holdReports));
   const pre = { ...event, firstAttemptAt, deadlineAt, state: 'ATTEMPT', attempts: [...prev, { k, at, endpoint: null, class: null, status: null, errno: null }] };
   await write(pre);
   if (beforeSend && !(await beforeSend(pre))) {
-    const aborted = { ...event, state: 'DONE', endState: 'FAILED(DEADLINE)', ...(holdReports ? { reportPending: true } : {}) };
+    const aborted = { ...event, state: 'DONE', endState: 'FAILED(DEADLINE)', ...(shouldHold(event) ? { reportPending: true } : {}) };
     await write(aborted);
     return aborted;
   }
@@ -203,7 +205,7 @@ export async function runAttempt(dir, event, rest, deps, { save, now: attemptNow
   }
   const post = { ...pre, attempts: [...prev, res] }, dec = decide(post, deps.now());
   const next = dec.action === 'finalize'
-    ? { ...post, state: 'DONE', endState: dec.endState, ...(holdReports ? { reportPending: true } : {}) }
+    ? { ...post, state: 'DONE', endState: dec.endState, ...(shouldHold(post) ? { reportPending: true } : {}) }
     : { ...post, state: 'OPEN', endState: null };
   try {
     await write(next);
@@ -305,7 +307,32 @@ export async function filterUnblockedOutbox(dir, events, deps) {
   return out;
 }
 
-export function makeReport(ev) {
+export function outboxOwnerOf(ev) {
+  const hdr = parseHeader(ev?.header);
+  return hdr?.kind === 'msg' && hdr.from && hdr.from !== '-' ? hdr.from : null;
+}
+
+function graceOverAtMs(ev) {
+  const dl = toMs(ev?.deadlineAt);
+  if (Number.isFinite(dl)) return dl + OWNER_GRACE_MS;
+  const cr = toMs(ev?.createdAt);
+  if (Number.isFinite(cr)) return cr + DEADLINE_MS + OWNER_GRACE_MS;
+  return -Infinity;
+}
+
+export function reportDecision(ev, ownerId, ctx, now = ctx?.deps?.now?.()) {
+  if (ctx?.holdReports) return { report: false, foreign: false, sentBy: null };
+  if (ctx?.takeAll) return { report: true, foreign: false, sentBy: null };
+  const owner = typeof ownerId === 'string' && ownerId && ownerId !== '-' ? ownerId : null;
+  const reader = typeof ctx?.ownId === 'string' ? ctx.ownId : '';
+  if (!owner || (reader && eqId(owner, reader))) return { report: true, foreign: false, sentBy: null };
+  if (ctx?.cmd !== 'uninstall' && toMs(now) >= graceOverAtMs(ev)) {
+    return { report: true, foreign: true, sentBy: outboxOwnerOf(ev) ?? owner };
+  }
+  return { report: false, foreign: true, sentBy: null };
+}
+
+export function makeReport(ev, { foreign = false, sentBy = null } = {}) {
   const refusal = refusalInfo(ev);
   return {
     eventId: ev.eventId,
@@ -314,7 +341,31 @@ export function makeReport(ev) {
     endState: ev.endState,
     exit: exitOf(ev),
     ...(refusal ? { refusal } : {}),
+    ...(foreign ? { foreign: true } : {}),
+    ...(sentBy ? { sentBy } : {}),
   };
+}
+
+export async function runDueAttempt(dir, ev, ownerId, ctx, { save } = {}) {
+  const d = ctx.deps;
+  let rdec = null;
+  const decideFor = (e) => (rdec = reportDecision(e, ownerId, ctx, d.now()));
+  try {
+    const next = await runAttempt(dir, ev, ctx.rest, d, {
+      save,
+      holdReports: (e) => !decideFor(e).report,
+    });
+    if (!next.endState) return null;
+    const dec = rdec ?? reportDecision(next, ownerId, ctx, d.now());
+    return ctx.holdReports || dec.report ? makeReport(next, dec) : null;
+  } catch (err) {
+    if (err && typeof err === 'object' && err.event) {
+      const dec = rdec ?? reportDecision(err.event, ownerId, ctx, d.now());
+      if (!dec.report) delete err.event;
+      else if (dec.foreign) err.event = { ...err.event, foreign: true, sentBy: dec.sentBy };
+    }
+    throw err;
+  }
 }
 
 export async function finalizeBlockedOutbox(ctx, { silentBusy = false, includeInvalidProject = false } = {}) {
@@ -327,20 +378,25 @@ export async function finalizeBlockedOutbox(ctx, { silentBusy = false, includeIn
   }
   if (!candidates.length) return [];
   const finalized = [];
+  let changed = false;
   try {
-    return await withState(ctx.argv, ctx.deps, async ({ dir }) => {
+    const res = await withState(ctx.argv, ctx.deps, async ({ dir }) => {
       for (const id of candidates) {
         const ev = await readOutboxRecord(dir, id, ctx.deps);
         if (!ev || ev.endState) continue;
         const invalidProject = includeInvalidProject && !hasValidProjectId(ev);
         if (!invalidProject && !(await isOutboxBlocked(dir, ev, ctx.deps))) continue;
         const endState = invalidProject ? 'FAILED(LEGACY_ENTRY)' : 'FAILED(CLOSING)';
-        const next = { ...ev, state: 'DONE', endState, ...(ctx.holdReports ? { reportPending: true } : {}) };
+        const dec = reportDecision(ev, outboxOwnerOf(ev), ctx, ctx.deps.now());
+        const next = { ...ev, state: 'DONE', endState, ...(dec.report ? {} : { reportPending: true }) };
         await writeJsonAtomic(outboxEventPath(dir, id, ctx.deps), next, ctx.deps);
-        finalized.push(makeReport(next));
+        changed = true;
+        if (ctx.holdReports || dec.report) finalized.push(makeReport(next, dec));
       }
       return finalized;
     });
+    if (changed && !res.length && Array.isArray(ctx.outbox)) ctx.outbox = await scanOutbox(ctx.dir, ctx.deps);
+    return res;
   } catch (err) {
     if (silentBusy && err instanceof StateError && err.code === 'LOCK_BUSY') return [];
     if (!ctx.holdReports && finalized.length && err && typeof err === 'object') {
@@ -362,22 +418,27 @@ export async function listDue(ctx, { cap = MAX_DUE_RETRIES } = {}) {
   ];
 }
 
-// Results a tick saved without printing them; the next command reports them once, as if it had
-// found them due itself.
+export async function takeHeldReportsLocked(dir, ctx) {
+  const out = [];
+  try {
+    for (const ev of await scanOutbox(dir, ctx.deps)) {
+      if (!ev.reportPending) continue;
+      const dec = reportDecision(ev, outboxOwnerOf(ev), ctx, ctx.deps.now());
+      if (!dec.report) continue;
+      const { reportPending, ...rest } = ev;
+      await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), rest, ctx.deps);
+      out.push(makeReport(rest, dec));
+    }
+  } catch (err) { err.reports = [...out, ...(err.reports ?? [])]; throw err; }
+  return out;
+}
+
+// Results saved without printing; the owner (or any session after the grace period) takes them once.
 export async function takeHeldReports(ctx) {
-  if (!(ctx.outbox ?? await scanOutbox(ctx.dir, ctx.deps)).some((ev) => ev.reportPending)) return [];
-  return withState(ctx.argv, ctx.deps, async ({ dir }) => {
-    const out = [];
-    try {
-      for (const ev of await scanOutbox(dir, ctx.deps)) {
-        if (!ev.reportPending) continue;
-        const { reportPending, ...rest } = ev;
-        await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), rest, ctx.deps);
-        out.push(makeReport(rest));
-      }
-    } catch (err) { err.reports = [...out, ...(err.reports ?? [])]; throw err; }
-    return out;
-  });
+  const now = ctx.deps.now();
+  const canTake = (ev) => Boolean(ev.reportPending) && reportDecision(ev, outboxOwnerOf(ev), ctx, now).report;
+  if (!(ctx.outbox ?? await scanOutbox(ctx.dir, ctx.deps)).some(canTake)) return [];
+  return withState(ctx.argv, ctx.deps, ({ dir }) => takeHeldReportsLocked(dir, ctx));
 }
 
 export async function processDue(ctx) {
@@ -386,13 +447,13 @@ export async function processDue(ctx) {
   const { deadlines, firsts, retries } = selectDue(unblocked, ctx.deps.now(), { checkProjectId: true });
   if (!deadlines.length && !firsts.length && !retries.length) return [];
   const reports = [];
-  const hold = (ev) => (ctx.holdReports ? { ...ev, reportPending: true } : ev);
   try {
     return await withState(ctx.argv, ctx.deps, async ({ dir }) => {
       const finish = async (ev, endState) => {
-        const next = hold({ ...ev, state: 'DONE', endState });
+        const dec = reportDecision(ev, outboxOwnerOf(ev), ctx, ctx.deps.now());
+        const next = { ...ev, state: 'DONE', endState, ...(dec.report ? {} : { reportPending: true }) };
         await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), next, ctx.deps);
-        reports.push(makeReport(next));
+        if (ctx.holdReports || dec.report) reports.push(makeReport(next, dec));
       };
       const load = async (id) => {
         const ev = await readOutboxRecord(dir, id, ctx.deps);
@@ -423,8 +484,8 @@ export async function processDue(ctx) {
           continue;
         }
         ctx.outboxRetriesUsed += 1;
-        const next = await runAttempt(dir, ev, ctx.rest, ctx.deps, { holdReports: ctx.holdReports });
-        if (next.endState) reports.push(makeReport(next));
+        const rep = await runDueAttempt(dir, ev, outboxOwnerOf(ev), ctx);
+        if (rep) reports.push(rep);
       }
       return reports;
     });
