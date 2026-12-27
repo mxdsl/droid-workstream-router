@@ -382,8 +382,11 @@ async function loadConfig(updaterDir) {
   if (res.status === 'invalid_json' || res.status === 'not_object') {
     return { ok: false, reason: 'invalid config.json' };
   }
+  return checkConfig(res.data);
+}
 
-  const merged = { ...DEFAULT_CONFIG, ...res.data };
+function checkConfig(data) {
+  const merged = { ...DEFAULT_CONFIG, ...data };
   if (typeof merged.enabled !== 'boolean') {
     return { ok: false, reason: 'invalid config: enabled must be boolean' };
   }
@@ -970,12 +973,14 @@ async function setEnabled(deps, enabled) {
   const cmdName = enabled ? 'enable' : 'disable';
   const res = await readConfigObject(configPath);
 
-  // Never write over a file that could not be read: that would lose the user's window.
-  if (res.status !== 'ok' && (enabled || res.status !== 'missing')) {
-    let detail = 'config.json is not valid JSON';
-    if (res.status === 'missing') detail = 'config.json is missing';
-    else if (res.status === 'unreadable') detail = `config.json cannot be read (${res.code ?? 'unknown error'})`;
-    else if (res.status === 'not_object') detail = 'config.json is not a valid JSON object';
+  // Never write over a file the updater itself would refuse: that would lose the user's window or report a false success.
+  let detail = null;
+  if (res.status === 'missing') detail = enabled ? 'config.json is missing' : null;
+  else if (res.status === 'unreadable') detail = `config.json cannot be read (${res.code ?? 'unknown error'})`;
+  else if (res.status === 'invalid_json') detail = 'config.json is not valid JSON';
+  else if (res.status === 'not_object') detail = 'config.json is not a valid JSON object';
+  else detail = checkConfig(res.data).reason ?? null;
+  if (detail) {
     process.stderr.write(`auto-update: ${cmdName} failed: ${detail}\n`);
     return 1;
   }

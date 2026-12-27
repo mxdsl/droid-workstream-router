@@ -1295,6 +1295,9 @@ test('aa2: enable and disable leave a broken or unreadable config.json alone and
       for (const [content, reason] of [
         [`${custom}x`, 'config.json is not valid JSON'],
         ['[]\n', 'config.json is not a valid JSON object'],
+        ['{ "windowStart": "04:00", "windowEnd": "04:30" }', 'invalid config: window shorter than 60 minutes'],
+        ['{ "windowStart": "25:00" }', 'invalid config: malformed window'],
+        ['{ "enabled": "no" }', 'invalid config: enabled must be boolean'],
       ]) {
         await writeText(configPath, content);
         const res = await captureStderr(() => run(deps));
