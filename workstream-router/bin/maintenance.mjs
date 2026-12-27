@@ -4,7 +4,7 @@ import {
 } from './state.mjs';
 import {
   MAX_DUE_RETRIES, filterUnblockedOutbox, finalizeBlockedOutbox,
-  listDue, reportExitOf, scanOutbox, selectDue, takeHeldReports,
+  listDue, reportExitOf, scanOutbox, selectDue, takeHeldReports, takeHeldReportsLocked,
 } from './delivery.mjs';
 import { ModelError } from './models.mjs';
 import {
@@ -17,10 +17,22 @@ import {
   processSuccessorHandoffs, takeArchiveHints, takeMainSwitchHints, takeSuccessorHandoffHints,
 } from './handoff.mjs';
 import {
-  listDueSlots, needsRestart, processNotices, processRestarts, takeHeldSlotReports,
+  listDueSlots, needsRestart, processNotices, processRestarts,
+  takeHeldSlotReports, takeHeldSlotReportsLocked,
 } from './team.mjs';
 
 export const TICK_BUDGET_MS = 20000;
+
+export async function takeAllHeldLocked(sdir, ctx) {
+  const uCtx = { ...ctx, cmd: 'uninstall' };
+  const out = await takeHeldReportsLocked(sdir, uCtx);
+  try {
+    return [...out, ...await takeHeldSlotReportsLocked(sdir, uCtx)];
+  } catch (err) {
+    if (err && typeof err === 'object') err.reports = [...out, ...(err.reports ?? [])];
+    throw err;
+  }
+}
 
 export async function listDryDueItems(ctx, { cmd }) {
   const d = ctx.deps;

@@ -418,25 +418,27 @@ export async function listDue(ctx, { cap = MAX_DUE_RETRIES } = {}) {
   ];
 }
 
+export async function takeHeldReportsLocked(dir, ctx) {
+  const out = [];
+  try {
+    for (const ev of await scanOutbox(dir, ctx.deps)) {
+      if (!ev.reportPending) continue;
+      const dec = reportDecision(ev, outboxOwnerOf(ev), ctx, ctx.deps.now());
+      if (!dec.report) continue;
+      const { reportPending, ...rest } = ev;
+      await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), rest, ctx.deps);
+      out.push(makeReport(rest, dec));
+    }
+  } catch (err) { err.reports = [...out, ...(err.reports ?? [])]; throw err; }
+  return out;
+}
+
 // Results saved without printing; the owner (or any session after the grace period) takes them once.
 export async function takeHeldReports(ctx) {
   const now = ctx.deps.now();
   const canTake = (ev) => Boolean(ev.reportPending) && reportDecision(ev, outboxOwnerOf(ev), ctx, now).report;
   if (!(ctx.outbox ?? await scanOutbox(ctx.dir, ctx.deps)).some(canTake)) return [];
-  return withState(ctx.argv, ctx.deps, async ({ dir }) => {
-    const out = [];
-    try {
-      for (const ev of await scanOutbox(dir, ctx.deps)) {
-        if (!ev.reportPending) continue;
-        const dec = reportDecision(ev, outboxOwnerOf(ev), ctx, ctx.deps.now());
-        if (!dec.report) continue;
-        const { reportPending, ...rest } = ev;
-        await writeJsonAtomic(outboxEventPath(dir, ev.eventId, ctx.deps), rest, ctx.deps);
-        out.push(makeReport(rest, dec));
-      }
-    } catch (err) { err.reports = [...out, ...(err.reports ?? [])]; throw err; }
-    return out;
-  });
+  return withState(ctx.argv, ctx.deps, ({ dir }) => takeHeldReportsLocked(dir, ctx));
 }
 
 export async function processDue(ctx) {

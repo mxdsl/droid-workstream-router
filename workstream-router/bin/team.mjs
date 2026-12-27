@@ -277,7 +277,7 @@ export async function confirmSeatLocally(ctx, io) {
   } catch { return confirmed; }
 }
 
-export async function handleSlotReply(ctx, { out, safeText, formatEventLine, redact: redactFn }) {
+export async function handleSlotReply(ctx, { out, outEvent, safeText, formatEventLine, redact: redactFn }) {
   const { dir, ownId, parsed: reply, deps: d } = ctx;
   const matchEv = (e) => eqId(e.eventId, reply.ref) && eqId(e.target?.sessionId, reply.from);
   const hit = (await scanProjects(dir, d)).flatMap((p) => (isMainOrPrev(p, ownId)
@@ -289,7 +289,9 @@ export async function handleSlotReply(ctx, { out, safeText, formatEventLine, red
     if (!ev) return null;
     const now = d.now(), hadDecisive = (ev.log ?? []).some(isDecisiveReply);
     const mwMatch = ev.typ === 'MAIN_SWITCH' && Boolean(s.mainSwitch && eqId(s.mainSwitch.handoffId, ev.handoffId) && eqId(s.mainSwitch.to, reply.from));
-    const nextEv = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: mwMatch && reply.typ === 'ACK' });
+    const rawNext = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: mwMatch && reply.typ === 'ACK' });
+    const forCurrentMain = Boolean(p.main?.sessionId) && !eqId(p.main.sessionId, ownId) && Boolean(rawNext.endState) && exitOf(rawNext) > 0;
+    const nextEv = forCurrentMain && !ev.endState ? { ...rawNext, reportPending: true } : rawNext;
     if (ev.endState === 'REDIRECTED') {
       await saveRole(sdir, p, putEv(s, nextEv), d);
       const copy = (s.events ?? []).find((c) => eqId(c.copyOf, ev.eventId));
@@ -366,14 +368,19 @@ export async function handleSlotReply(ctx, { out, safeText, formatEventLine, red
         if (dataRes.endState) failedDataEv = dataRes;
       }
     }
-    return { ev: nextEv, hints, failedDataEv };
+    return { ev: nextEv, hints, failedDataEv, forCurrentMain };
   });
   if (!res) return null;
   if (res.redirectedCopy8 !== undefined) {
     out(safeText(`receive: e=${res.ev.eventId} REDIRECTED copy=${res.redirectedCopy8}`));
     return { exit: 0, consumed: true };
   }
-  out(formatEventLine(res.ev, d.now()));
+  if (res.forCurrentMain) {
+    out(safeText(`receive: e=${res.ev.eventId} recorded for the current main`));
+    for (const h of res.hints ?? []) out(h);
+    return { exit: exitOf(res.ev), consumed: true };
+  }
+  if (outEvent) outEvent(res.ev); else out(formatEventLine(res.ev, d.now()));
   if (res.failedDataEv) out(formatEventLine(res.failedDataEv, d.now()));
   for (const h of res.hints ?? []) out(h);
   return { exit: Math.max(exitOf(res.ev), res.failedDataEv ? exitOf(res.failedDataEv) : 0), consumed: true };
@@ -462,26 +469,28 @@ export async function listDueSlots(ctx) {
   ];
 }
 
+export async function takeHeldSlotReportsLocked(sdir, ctx) {
+  const d = ctx.deps, out = [];
+  try {
+    for (const { pid, rid, ev } of await scanEntries(sdir, d)) {
+      if (!ev.reportPending) continue;
+      const p = await readProject(sdir, pid, d), s = findRole(p, rid);
+      if (!p || !s) continue;
+      const dec = reportDecision(ev, p.main?.sessionId ?? null, ctx, d.now());
+      if (!dec.report) continue;
+      const { reportPending, ...rest } = ev;
+      await saveRole(sdir, p, putEv(s, rest), d);
+      out.push(makeReport(rest, dec));
+    }
+  } catch (err) { err.reports = [...out, ...(err.reports ?? [])]; throw err; }
+  return out;
+}
+
 export async function takeHeldSlotReports(ctx) {
   const d = ctx.deps, now = d.now();
   const canTake = ({ ev, owner }) => Boolean(ev.reportPending) && reportDecision(ev, owner, ctx, now).report;
   if (!(await scanEntries(ctx.dir, d)).some(canTake)) return [];
-  return withState(ctx.argv, d, async ({ dir: sdir }) => {
-    const out = [];
-    try {
-      for (const { pid, rid, ev } of await scanEntries(sdir, d)) {
-        if (!ev.reportPending) continue;
-        const p = await readProject(sdir, pid, d), s = findRole(p, rid);
-        if (!p || !s) continue;
-        const dec = reportDecision(ev, p.main?.sessionId ?? null, ctx, d.now());
-        if (!dec.report) continue;
-        const { reportPending, ...rest } = ev;
-        await saveRole(sdir, p, putEv(s, rest), d);
-        out.push(makeReport(rest, dec));
-      }
-    } catch (err) { err.reports = [...out, ...(err.reports ?? [])]; throw err; }
-    return out;
-  });
+  return withState(ctx.argv, d, ({ dir: sdir }) => takeHeldSlotReportsLocked(sdir, ctx));
 }
 
 export async function processDueSlots(ctx) {

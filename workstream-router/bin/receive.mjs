@@ -303,7 +303,7 @@ export async function sendReply(rest, target, replyText, stored, err) {
   }
 }
 
-async function handleReply(ctx, reply, { out, safeText, formatEventLine }) {
+async function handleReply(ctx, reply, { out, outEvent, safeText, formatEventLine }) {
   const { dir, ownId, deps: d } = ctx;
   const evPre = await readJsonOrNull(d.fs, outboxEventPath(dir, reply.ref, d));
   if (evPre !== null && evPre.formatVersion !== FORMAT_VERSION) throw new StateError('FORMATVERSION', 5, 'Unsupported format version');
@@ -352,7 +352,7 @@ async function handleReply(ctx, reply, { out, safeText, formatEventLine }) {
   });
   if (handoffMsg) out(safeText(handoffMsg));
   if (detached) out(safeText(`receive: project membership "${detached.projectName ?? detached.projectId}" removed (UNASSIGNED)`));
-  if (ev) { out(formatEventLine(ev, d.now())); return { exit: exitOf(ev), consumed: true }; }
+  if (ev) { if (outEvent) outEvent(ev); else out(formatEventLine(ev, d.now())); return { exit: exitOf(ev), consumed: true }; }
   out(safeText(`receive: unknown ref=${reply.ref}`));
   return { exit: 0, consumed: false };
 }

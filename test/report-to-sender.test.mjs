@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import * as fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { DEADLINE_MS, buildMessage } from '../workstream-router/bin/delivery.mjs';
+import { DEADLINE_MS, buildMessage, buildReply, processDue } from '../workstream-router/bin/delivery.mjs';
 import { FORMAT_VERSION, acquireLock } from '../workstream-router/bin/state.mjs';
+import { processDueSlots } from '../workstream-router/bin/team.mjs';
 import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import {
   CASE_MS, COMP_MAIN, DAY, HOUR, MIN, T0,
-  assertStateInTemp, createActiveProjectWithSeat, makeEnv, msgsPath, normPath,
+  assertStateInTemp, createActiveProjectWithSeat, exists, makeEnv, msgsPath, normPath,
   readJson, uid, withTempHome, writeFormat, writeJson, writeOutboxEntry,
 } from '../test-helpers/state-harness.mjs';
 import { installedRouter } from '../test-helpers/installed-plugin.mjs';
@@ -1128,5 +1130,603 @@ test('failed save of foreign event hides "(result not saved)" line while keeping
       `${seatEvId} WORK to "Worker": FAILED(NO_ACCESS) (result not saved)`,
     ]);
     assert.ok(rMain.err.some((l) => l.includes('NOT_WRITABLE')));
+  });
+});
+
+test('late ACK on held expired outbox event prints the result once in receive', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-late-ack-outbox-', async (ws) => {
+    await seedBaseState(ws.stateDir);
+    const evId = uid(126);
+    const createdAt = new Date(T0 - 70 * MIN).toISOString();
+    const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+    const { filePath } = await writeOutboxEntry(ws.stateDir, {
+      eventId: evId,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'Peer',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      state: 'OPEN',
+      endState: null,
+    });
+    const routes = {
+      [`GET ${msgsPath(TARGET)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+    };
+    const clock = { t: T0 };
+
+    const rForeign = await runCmd(ws, ['status'], { session: FOREIGN, clock, routes });
+    assert.equal(rForeign.code, EXIT.OK);
+    assert.equal((await readJson(filePath)).reportPending, true);
+
+    const lateAck = buildReply({ typ: 'ACK', ref: evId, from: TARGET, target: SENDER });
+    const rRecv = await runCmd(ws, ['receive', lateAck], { session: SENDER, clock });
+    assert.equal(rRecv.code, EXIT.UNPROVEN);
+    assert.deepEqual(rRecv.out, [`${evId} MSG to "Peer": UNVERIFIABLE`]);
+    assert.deepEqual(rRecv.err, []);
+
+    const saved = await readJson(filePath);
+    assert.equal(saved.endState, 'UNVERIFIABLE');
+    assert.equal(Object.hasOwn(saved, 'reportPending'), false);
+    assert.equal(saved.log.length, 1);
+    assert.equal(saved.log[0].typ, 'ACK');
+  });
+});
+
+test('late ACK on held expired project event prints the result once in receive', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-late-ack-project-', async (ws) => {
+    const createdAt = new Date(T0 - 70 * MIN).toISOString();
+    const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+    const { proj, projFile, mainId, childId, seatRoleId } = await createActiveProjectWithSeat({
+      stateDir: ws.stateDir,
+      mainId: OLD_MAIN,
+      childId: MEMBER,
+      withRequest: false,
+    });
+    const evId = uid(127);
+    proj.slots[0].events.push(makeSlotEvent(proj, {
+      eventId: evId,
+      typ: 'WORK',
+      roleId: seatRoleId,
+      targetId: childId,
+      targetName: 'Worker',
+      createdAt,
+      deadlineAt,
+    }));
+    await writeJson(projFile, proj);
+
+    const routes = {
+      [`GET ${msgsPath(childId)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+    };
+    const clock = { t: T0 };
+
+    const rTick = await runCmd(ws, ['tick'], { session: '', clock, routes });
+    assert.equal(rTick.code, EXIT.UNPROVEN);
+    assert.equal((await readJson(projFile)).slots[0].events[0].reportPending, true);
+
+    const lateAck = buildReply({ typ: 'ACK', ref: evId, from: childId, target: mainId });
+    const rRecv = await runCmd(ws, ['receive', lateAck], { session: mainId, clock });
+    assert.equal(rRecv.code, EXIT.UNPROVEN);
+    assert.deepEqual(rRecv.out, [`${evId} WORK to "Worker": UNVERIFIABLE`]);
+    assert.deepEqual(rRecv.err, []);
+
+    const savedEv = (await readJson(projFile)).slots[0].events[0];
+    assert.equal(savedEv.endState, 'UNVERIFIABLE');
+    assert.equal(Object.hasOwn(savedEv, 'reportPending'), false);
+    assert.equal(savedEv.log.length, 1);
+    assert.equal(savedEv.log[0].typ, 'ACK');
+  });
+});
+
+test('late NACK to previous main holds newly reached failure for current main and ignores already-seen result', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-prev-main-nack-', async (ws) => {
+    const createdAt = new Date(T0 - 6 * MIN).toISOString();
+    const deadlineAt = new Date(T0 + 54 * MIN).toISOString();
+    const { proj, projFile, childId, seatRoleId } = await createActiveProjectWithSeat({
+      stateDir: ws.stateDir,
+      mainId: OLD_MAIN,
+      childId: MEMBER,
+      withRequest: false,
+    });
+    const evId = uid(128);
+    proj.slots[0].events.push(makeSlotEvent(proj, {
+      eventId: evId,
+      typ: 'WORK',
+      roleId: seatRoleId,
+      targetId: childId,
+      targetName: 'Worker',
+      from: OLD_MAIN,
+      createdAt,
+      deadlineAt,
+    }));
+    await writeJson(projFile, proj);
+
+    // The helper only accepts paths spelled like os.tmpdir(), which can be a link or a short name.
+    const stateDir = path.join(os.tmpdir(), path.basename(ws.root), path.relative(ws.root, ws.stateDir));
+    await switchByHand({ stateDir, successorId: NEW_MAIN, at: T0 - 5 * MIN, status: 'OPEN' });
+    const switched = await readJson(projFile);
+    for (const s of switched.slots) {
+      for (const e of s.events) {
+        if (e.eventId !== evId) { e.state = 'DONE'; e.endState = 'CONFIRMED'; }
+      }
+    }
+    for (const e of switched.mainEvents ?? []) {
+      e.state = 'DONE';
+      e.endState = 'CONFIRMED';
+    }
+    await writeJson(projFile, switched);
+
+    const clock = { t: T0 };
+    const mk = await runCmd(ws, ['messages'], { session: OLD_MAIN, clock });
+    assert.equal(mk.code, EXIT.OK);
+    const msgFile = path.join(ws.messagesDir, 'prev-main-nack.txt');
+    const nack = buildReply({ typ: 'NACK', reason: 'UNKNOWN_TYPE', ref: evId, from: childId, target: OLD_MAIN });
+    await fsp.writeFile(msgFile, nack, 'utf8');
+
+    // Previous main records the failure for the current main, prints a neutral line, keeps exit code, and consumes the file.
+    const rPrev = await runCmd(ws, ['receive', '--file', msgFile], { session: OLD_MAIN, clock });
+    assert.equal(rPrev.code, EXIT.FAIL);
+    assert.deepEqual(rPrev.out, [`receive: e=${evId} recorded for the current main`]);
+    assert.deepEqual(rPrev.err, []);
+    assert.equal(exists(msgFile), false);
+
+    const afterPrev = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === evId);
+    assert.equal(afterPrev.endState, 'FAILED(REJECTED:UNKNOWN_TYPE)');
+    assert.equal(afterPrev.reportPending, true);
+
+    // Current main gets the failure once at its next command.
+    const rNew1 = await runCmd(ws, ['status'], { session: NEW_MAIN, clock });
+    assert.equal(rNew1.code, EXIT.FAIL);
+    assert.deepEqual(rNew1.out, [
+      `${evId} WORK to "Worker": FAILED(REJECTED:UNKNOWN_TYPE)`,
+      'no open events',
+    ]);
+    const afterNew1 = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === evId);
+    assert.equal(Object.hasOwn(afterNew1, 'reportPending'), false);
+
+    // Current main sees nothing on a follow-up command.
+    const rNew2 = await runCmd(ws, ['status'], { session: NEW_MAIN, clock });
+    assert.equal(rNew2.code, EXIT.OK);
+    assert.deepEqual(rNew2.out, ['no open events']);
+
+    // A later NACK for the already-seen result must not mark it pending again.
+    const lateNack = buildReply({ typ: 'NACK', reason: 'UNASSIGNED', ref: evId, from: childId, target: OLD_MAIN });
+    const rPrevLate = await runCmd(ws, ['receive', lateNack], { session: OLD_MAIN, clock });
+    assert.equal(rPrevLate.code, EXIT.FAIL);
+    assert.deepEqual(rPrevLate.out, [`receive: e=${evId} recorded for the current main`]);
+    const afterPrevLate = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === evId);
+    assert.equal(Object.hasOwn(afterPrevLate, 'reportPending'), false);
+    assert.equal(afterPrevLate.log.length, 2);
+
+    const rNew3 = await runCmd(ws, ['status'], { session: NEW_MAIN, clock });
+    assert.equal(rNew3.code, EXIT.OK);
+    assert.deepEqual(rNew3.out, ['no open events']);
+  });
+});
+
+for (const otherKind of ['status', 'tick']) {
+  test(`uninstall prints a report held by a concurrent ${otherKind} between taking held reports and processing due events`, { timeout: CASE_MS }, async () => {
+    await withTempHome(`wsr-sender-uninst-gap1-${otherKind}-`, async (ws) => {
+      await seedBaseState(ws.stateDir);
+      const evId = uid(129);
+      const createdAt = new Date(T0 - 70 * MIN).toISOString();
+      const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+      const { filePath } = await writeOutboxEntry(ws.stateDir, {
+        eventId: evId,
+        projectId: '-',
+        from: SENDER,
+        targetId: TARGET,
+        targetName: 'Peer',
+        createdAt,
+        firstAttemptAt: createdAt,
+        deadlineAt,
+        state: 'OPEN',
+        endState: null,
+      });
+      const routes = {
+        [`GET ${msgsPath(TARGET)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+      };
+      const clock = { t: T0 };
+      let overlapped = false;
+
+      const r = await runCmd(ws, ['uninstall'], {
+        session: FOREIGN,
+        clock,
+        routes,
+        withFakeDroid: true,
+        updateCheck: installedRouter(ws.home),
+        extraDeps: {
+          processDue: async (ctx) => {
+            if (!overlapped) {
+              overlapped = true;
+              const otherArgv = otherKind === 'tick' ? ['tick'] : ['status'];
+              const otherSession = otherKind === 'tick' ? '' : FOREIGN;
+              await runCmd(ws, otherArgv, { session: otherSession, clock, routes });
+            }
+            return processDue(ctx);
+          },
+        },
+      });
+      assert.equal(overlapped, true);
+      assert.equal(r.code, EXIT.OK);
+      const matches = r.out.filter((l) => l === `${evId} MSG to "Peer": UNVERIFIABLE`);
+      assert.equal(matches.length, 1, `expected report once without suffix, got: ${JSON.stringify(r.out)}`);
+      assert.equal(r.out.some((l) => l.includes('sent by session')), false);
+      assert.equal(Object.hasOwn(await readJson(filePath), 'reportPending'), false);
+    });
+  });
+
+  test(`uninstall prints outbox and project reports held by a concurrent ${otherKind} before the uninstall lock`, { timeout: CASE_MS }, async () => {
+    await withTempHome(`wsr-sender-uninst-gap2-${otherKind}-`, async (ws) => {
+      const createdAt = new Date(T0 - 50 * MIN).toISOString();
+      const deadlineAt = new Date(T0 + 10 * MIN).toISOString();
+      const { proj, projFile, childId, seatRoleId } = await createActiveProjectWithSeat({
+        stateDir: ws.stateDir,
+        mainId: OLD_MAIN,
+        childId: MEMBER,
+        withRequest: false,
+      });
+      const slotEvId = uid(130);
+      const outboxEvId = uid(131);
+      proj.status = 'CLOSED';
+      proj.closedAt = new Date(T0 - 2 * MIN).toISOString();
+      proj.slots[0].events.push(makeSlotEvent(proj, {
+        eventId: slotEvId,
+        typ: 'WORK',
+        roleId: seatRoleId,
+        targetId: childId,
+        targetName: 'Worker',
+        createdAt,
+        deadlineAt,
+      }));
+      await writeJson(projFile, proj);
+
+      const { filePath: outboxFile } = await writeOutboxEntry(ws.stateDir, {
+        eventId: outboxEvId,
+        projectId: '-',
+        from: SENDER,
+        targetId: TARGET,
+        targetName: 'Peer',
+        createdAt,
+        firstAttemptAt: createdAt,
+        deadlineAt,
+        state: 'OPEN',
+        endState: null,
+      });
+      const routes = {
+        [`GET ${msgsPath(TARGET)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+        [`GET ${msgsPath(childId)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+      };
+      const clock = { t: T0 };
+      let overlapped = false;
+
+      const r = await runCmd(ws, ['uninstall'], {
+        session: FOREIGN,
+        clock,
+        routes,
+        withFakeDroid: true,
+        updateCheck: installedRouter(ws.home),
+        extraDeps: {
+          processDueSlots: async (ctx) => {
+            const res = await processDueSlots(ctx);
+            if (!overlapped) {
+              overlapped = true;
+              clock.t = T0 + 15 * MIN;
+              const otherArgv = otherKind === 'tick' ? ['tick'] : ['status'];
+              const otherSession = otherKind === 'tick' ? '' : OTHER;
+              await runCmd(ws, otherArgv, { session: otherSession, clock, routes });
+            }
+            return res;
+          },
+        },
+      });
+      assert.equal(overlapped, true);
+      assert.equal(r.code, EXIT.OK);
+      assert.equal(
+        r.out.filter((l) => l === `${outboxEvId} MSG to "Peer": UNVERIFIABLE`).length,
+        1,
+        `expected outbox report once without suffix, got: ${JSON.stringify(r.out)}`,
+      );
+      assert.equal(
+        r.out.filter((l) => l === `${slotEvId} WORK to "Worker": UNVERIFIABLE`).length,
+        1,
+        `expected project report once without suffix, got: ${JSON.stringify(r.out)}`,
+      );
+      assert.equal(r.out.some((l) => l.includes('sent by session')), false);
+      assert.equal(Object.hasOwn(await readJson(outboxFile), 'reportPending'), false);
+      assert.equal(Object.hasOwn((await readJson(projFile)).slots[0].events[0], 'reportPending'), false);
+    });
+  });
+}
+
+test('refused uninstall due to a blocker leaves newly held results pending for their owner', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-uninst-refused-', async (ws) => {
+    await seedBaseState(ws.stateDir);
+    const evId = uid(132);
+    const createdAt = new Date(T0 - 50 * MIN).toISOString();
+    const deadlineAt = new Date(T0 + 10 * MIN).toISOString();
+    const { filePath } = await writeOutboxEntry(ws.stateDir, {
+      eventId: evId,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'Peer',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      state: 'OPEN',
+      endState: null,
+    });
+    const routes = {
+      [`GET ${msgsPath(TARGET)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+    };
+    const clock = { t: T0 };
+    let overlapped = false;
+
+    const r = await runCmd(ws, ['uninstall'], {
+      session: FOREIGN,
+      clock,
+      routes,
+      withFakeDroid: true,
+      updateCheck: installedRouter(ws.home),
+      extraDeps: {
+        processDueSlots: async (ctx) => {
+          const res = await processDueSlots(ctx);
+          if (!overlapped) {
+            overlapped = true;
+            clock.t = T0 + 15 * MIN;
+            await runCmd(ws, ['status'], { session: FOREIGN, clock, routes });
+            await createActiveProjectWithSeat({
+              stateDir: ws.stateDir,
+              mainId: OLD_MAIN,
+              childId: MEMBER,
+              withRequest: false,
+            });
+          }
+          return res;
+        },
+      },
+    });
+    assert.equal(overlapped, true);
+    assert.equal(r.code, EXIT.REJECTED);
+    assert.equal(r.execFileCalls.length, 0);
+    assert.equal(r.out.some((l) => l.includes(evId)), false);
+    assert.equal((await readJson(filePath)).reportPending, true);
+
+    const rOwner = await runCmd(ws, ['status'], { session: SENDER, clock });
+    assert.equal(rOwner.code, EXIT.UNPROVEN);
+    assert.deepEqual(rOwner.out, [
+      `${evId} MSG to "Peer": UNVERIFIABLE`,
+      'no open events',
+    ]);
+    assert.equal(Object.hasOwn(await readJson(filePath), 'reportPending'), false);
+  });
+});
+
+test('late ACK after deadline to previous main prints neutral line and holds unproven result for current main', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-prev-main-late-ack-deadline-', async (ws) => {
+    const createdAt = new Date(T0 - 70 * MIN).toISOString();
+    const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+    const { proj, projFile, childId, seatRoleId } = await createActiveProjectWithSeat({
+      stateDir: ws.stateDir,
+      mainId: OLD_MAIN,
+      childId: MEMBER,
+      withRequest: false,
+    });
+    const evId = uid(133);
+    proj.slots[0].events.push(makeSlotEvent(proj, {
+      eventId: evId,
+      typ: 'WORK',
+      roleId: seatRoleId,
+      targetId: childId,
+      targetName: 'Worker',
+      from: OLD_MAIN,
+      createdAt,
+      deadlineAt,
+    }));
+    await writeJson(projFile, proj);
+
+    const stateDir = path.join(os.tmpdir(), path.basename(ws.root), path.relative(ws.root, ws.stateDir));
+    await switchByHand({ stateDir, successorId: NEW_MAIN, at: T0 - 5 * MIN, status: 'OPEN' });
+    const switched = await readJson(projFile);
+    for (const s of switched.slots) {
+      for (const e of s.events) {
+        if (e.eventId !== evId) { e.state = 'DONE'; e.endState = 'CONFIRMED'; }
+      }
+    }
+    for (const e of switched.mainEvents ?? []) {
+      e.state = 'DONE';
+      e.endState = 'CONFIRMED';
+    }
+    await writeJson(projFile, switched);
+
+    const routes = {
+      [`GET ${msgsPath(childId)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+    };
+    const clock = { t: T0 };
+    const lateAck = buildReply({ typ: 'ACK', ref: evId, from: childId, target: OLD_MAIN });
+
+    const rPrev = await runCmd(ws, ['receive', lateAck], { session: OLD_MAIN, clock, routes });
+    assert.equal(rPrev.code, EXIT.UNPROVEN);
+    assert.deepEqual(rPrev.out, [`receive: e=${evId} recorded for the current main`]);
+    assert.deepEqual(rPrev.err, []);
+
+    const afterPrev = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === evId);
+    assert.equal(afterPrev.endState, 'UNVERIFIABLE');
+    assert.equal(afterPrev.reportPending, true);
+    assert.equal(afterPrev.log.length, 1);
+    assert.equal(afterPrev.log[0].typ, 'ACK');
+
+    const rNew1 = await runCmd(ws, ['status'], { session: NEW_MAIN, clock });
+    assert.equal(rNew1.code, EXIT.UNPROVEN);
+    assert.deepEqual(rNew1.out, [
+      `${evId} WORK to "Worker": UNVERIFIABLE`,
+      'no open events',
+    ]);
+    assert.equal(Object.hasOwn((await readJson(projFile)).slots[0].events.find((e) => e.eventId === evId), 'reportPending'), false);
+
+    const rNew2 = await runCmd(ws, ['status'], { session: NEW_MAIN, clock });
+    assert.equal(rNew2.code, EXIT.OK);
+    assert.deepEqual(rNew2.out, ['no open events']);
+  });
+});
+
+test('late ACK to previous main on an already-seen failure prints neutral line and does not mark it pending again', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-sender-prev-main-late-ack-seen-', async (ws) => {
+    const createdAt = new Date(T0 - 70 * MIN).toISOString();
+    const deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+    const { proj, projFile, childId, seatRoleId } = await createActiveProjectWithSeat({
+      stateDir: ws.stateDir,
+      mainId: OLD_MAIN,
+      childId: MEMBER,
+      withRequest: false,
+    });
+    const evId = uid(134);
+    proj.slots[0].events.push(makeSlotEvent(proj, {
+      eventId: evId,
+      typ: 'WORK',
+      roleId: seatRoleId,
+      targetId: childId,
+      targetName: 'Worker',
+      from: OLD_MAIN,
+      createdAt,
+      deadlineAt,
+      state: 'DONE',
+      endState: 'FAILED(OFFLINE)',
+    }));
+    await writeJson(projFile, proj);
+
+    const stateDir = path.join(os.tmpdir(), path.basename(ws.root), path.relative(ws.root, ws.stateDir));
+    await switchByHand({ stateDir, successorId: NEW_MAIN, at: T0 - 5 * MIN, status: 'OPEN' });
+    const switched = await readJson(projFile);
+    for (const s of switched.slots) {
+      for (const e of s.events) {
+        if (e.eventId !== evId) { e.state = 'DONE'; e.endState = 'CONFIRMED'; }
+      }
+    }
+    for (const e of switched.mainEvents ?? []) {
+      e.state = 'DONE';
+      e.endState = 'CONFIRMED';
+    }
+    await writeJson(projFile, switched);
+
+    const clock = { t: T0 };
+    const lateAck = buildReply({ typ: 'ACK', ref: evId, from: childId, target: OLD_MAIN });
+    const rPrev = await runCmd(ws, ['receive', lateAck], { session: OLD_MAIN, clock });
+    assert.equal(rPrev.code, EXIT.FAIL);
+    assert.deepEqual(rPrev.out, [`receive: e=${evId} recorded for the current main`]);
+    assert.deepEqual(rPrev.err, []);
+
+    const afterPrev = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === evId);
+    assert.equal(afterPrev.endState, 'FAILED(OFFLINE)');
+    assert.equal(Object.hasOwn(afterPrev, 'reportPending'), false);
+    assert.equal(afterPrev.log.length, 1);
+    assert.equal(afterPrev.log[0].typ, 'ACK');
+
+    const rNew = await runCmd(ws, ['status'], { session: NEW_MAIN, clock });
+    assert.equal(rNew.code, EXIT.OK);
+    assert.deepEqual(rNew.out, ['no open events']);
+  });
+});
+
+test('duplicate suppression matches event id and end state across different wordings and prints changed end states', { timeout: CASE_MS }, async () => {
+  // 1) Refused plain MSG with sentIsSuccess: pre-command prints refusal wording, reply path skips UNVERIFIABLE wording.
+  await withTempHome('wsr-sender-dedup-wording-', async (ws) => {
+    await seedBaseState(ws.stateDir);
+    const evId = uid(135);
+    const createdAt = new Date(T0).toISOString();
+    const deadlineAt = new Date(T0 + HOUR).toISOString();
+    const { filePath } = await writeOutboxEntry(ws.stateDir, {
+      eventId: evId,
+      projectId: '-',
+      from: SENDER,
+      targetId: TARGET,
+      targetName: 'Peer',
+      createdAt,
+      firstAttemptAt: createdAt,
+      deadlineAt,
+      attempts: [{ k: 1, at: createdAt, endpoint: 'messages', class: 'unknown', status: 413, errno: null }],
+      state: 'OPEN',
+      endState: null,
+    });
+    const routes = {
+      [`GET ${msgsPath(TARGET)}?role=user&limit=50`]: { status: 200, json: { messages: [] } },
+    };
+    const clock = { t: T0 + 61 * MIN };
+
+    const rTick = await runCmd(ws, ['tick'], { session: '', clock, routes });
+    assert.equal(rTick.code, EXIT.UNPROVEN);
+    assert.equal((await readJson(filePath)).reportPending, true);
+
+    const lateAck = buildReply({ typ: 'ACK', ref: evId, from: TARGET, target: SENDER });
+    const rRecv = await runCmd(ws, ['receive', lateAck], {
+      session: SENDER,
+      clock,
+      extraDeps: { sentIsSuccess: true },
+    });
+    assert.equal(rRecv.code, EXIT.UNPROVEN);
+    assert.deepEqual(rRecv.out, [
+      `${evId} MSG to "Peer": not sent: refused by the server (HTTP 413). Already reported when you sent it.`,
+    ]);
+    assert.deepEqual(rRecv.err, []);
+    const saved = await readJson(filePath);
+    assert.equal(Object.hasOwn(saved, 'reportPending'), false);
+    assert.equal(saved.log.length, 1);
+    assert.equal(saved.log[0].typ, 'ACK');
+  });
+
+  // 2) Late ACK upgrading MAIN_SWITCH from PROVEN_IN_HISTORY to CONFIRMED still prints the new CONFIRMED line.
+  await withTempHome('wsr-sender-dedup-changed-endstate-', async (ws) => {
+    const { proj, projFile, childId } = await createActiveProjectWithSeat({
+      stateDir: ws.stateDir,
+      mainId: OLD_MAIN,
+      childId: MEMBER,
+      withRequest: false,
+    });
+    const stateDir = path.join(os.tmpdir(), path.basename(ws.root), path.relative(ws.root, ws.stateDir));
+    const { mainSwitchEventIds } = await switchByHand({ stateDir, successorId: NEW_MAIN, at: T0 - 70 * MIN, status: 'OPEN' });
+    const mwEvId = mainSwitchEventIds[0];
+    const switched = await readJson(projFile);
+    const mwEv = switched.slots[0].events.find((e) => e.eventId === mwEvId);
+    mwEv.firstAttemptAt = new Date(T0 - 70 * MIN).toISOString();
+    mwEv.deadlineAt = new Date(T0 - 10 * MIN).toISOString();
+    mwEv.attempts = [{ k: 1, at: mwEv.firstAttemptAt, endpoint: 'messages', class: 'accepted', status: 200, errno: null }];
+    mwEv.state = 'OPEN';
+    for (const e of switched.mainEvents ?? []) {
+      e.state = 'DONE';
+      e.endState = 'CONFIRMED';
+    }
+    await writeJson(projFile, switched);
+
+    const routes = {
+      [`GET ${msgsPath(childId)}?role=user&limit=50`]: {
+        status: 200,
+        json: { messages: [{ role: 'user', text: mwEv.body }] },
+      },
+    };
+    const clock = { t: T0 };
+
+    const rTick = await runCmd(ws, ['tick'], { session: '', clock, routes });
+    assert.equal(rTick.code, EXIT.UNPROVEN);
+    const afterTick = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mwEvId);
+    assert.equal(afterTick.endState, 'PROVEN_IN_HISTORY');
+    assert.equal(afterTick.reportPending, true);
+
+    const lateAck = buildReply({ typ: 'ACK', ref: mwEvId, from: childId, target: NEW_MAIN });
+    const rRecv = await runCmd(ws, ['receive', lateAck], { session: NEW_MAIN, clock });
+    assert.equal(rRecv.code, EXIT.UNPROVEN);
+    assert.equal(
+      rRecv.out.includes(`${mwEvId} MAIN_SWITCH to "Worker": PROVEN_IN_HISTORY (without processing confirmation)`),
+      true,
+      `expected held PROVEN_IN_HISTORY line, got: ${JSON.stringify(rRecv.out)}`,
+    );
+    assert.equal(
+      rRecv.out.includes(`${mwEvId} MAIN_SWITCH to "Worker": CONFIRMED`),
+      true,
+      `expected upgraded CONFIRMED line, got: ${JSON.stringify(rRecv.out)}`,
+    );
+    const afterRecv = (await readJson(projFile)).slots[0].events.find((e) => e.eventId === mwEvId);
+    assert.equal(afterRecv.endState, 'CONFIRMED');
   });
 });

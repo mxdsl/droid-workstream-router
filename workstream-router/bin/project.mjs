@@ -590,10 +590,11 @@ async function prepareUninstall(ctx) {
 }
 
 function runUninstall(ctx) {
-  const { deps: d, pluginId, uninstall: { program } } = ctx;
+  const { deps: d, pluginId, takeHeld, uninstall: { program } } = ctx;
   return withState(ctx.argv, d, async ({ dir: sdir }) => {
     const blockers = await scanUninstallBlockers(sdir, d);
     if (blockers.blocked) return { blocked: true, blockers };
+    const heldReports = takeHeld ? await takeHeld(sdir) : [];
     const env = Object.fromEntries(Object.entries(d.env ?? {})
       .filter(([k]) => !/^FACTORY_API_KEY$/i.test(k)));
     try {
@@ -605,10 +606,10 @@ function runUninstall(ctx) {
       } catch (err) {
         markError = err?.code ?? err?.message ?? 'unknown';
       }
-      return { blocked: false, ok: true, markError, stdout: res?.stdout ?? '', stderr: res?.stderr ?? '' };
+      return { blocked: false, ok: true, markError, heldReports, stdout: res?.stdout ?? '', stderr: res?.stderr ?? '' };
     } catch (err) {
       return { blocked: false, ok: false, exit: err?.code ?? err?.signal ?? 'unknown',
-        stdout: err?.stdout ?? '', stderr: err?.stderr ?? '' };
+        heldReports, stdout: err?.stdout ?? '', stderr: err?.stderr ?? '' };
     }
   });
 }
