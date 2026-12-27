@@ -152,12 +152,14 @@ test('cleanup deletes every known end state and keeps an unknown one', { timeout
   await withTempHome('wsr-outbox-states-', async (ws) => {
     await writeFormat(ws.stateDir, FORMAT_VERSION);
     const add = (list, base) => Promise.all(list.map((endState, i) => addOutbox(ws, uid(base + i), { endState })));
-    const known = await add(['CONFIRMED', 'REDIRECTED', 'PROVEN_IN_HISTORY', 'UNVERIFIABLE', 'FAILED(AUTH)', 'FAILED(REJECTED:WRONG_TARGET)'], 720);
-    const unknown = await add([' ', 'NOT_A_STATE', 'FAILED', 'CONFIRMED?'], 740);
-    const stillOpen = await addOutbox(ws, uid(750), { state: 'OPEN' });
+    const failed = ['AUTH', 'NO_ACCESS', 'TARGET_GONE', 'OFFLINE', 'NOT_SENT', 'DEADLINE', 'CLOSING', 'LEGACY_ENTRY', 'REJECTED:WRONG_TARGET'];
+    const known = await add(['CONFIRMED', 'REDIRECTED', 'PROVEN_IN_HISTORY', 'UNVERIFIABLE', ...failed.map((x) => `FAILED(${x})`)], 720);
+    const unknown = await add([' ', 'NOT_A_STATE', 'FAILED', 'CONFIRMED?', 'FAILED(NOT_A_STATE)', 'FAILED(REJECTED:)', 'FAILED(REJECTED:0)',
+      'CONFIRMED\n', ['CONFIRMED']], 740);
+    const stillOpen = await addOutbox(ws, uid(760), { state: 'OPEN' });
     await idleTick(ws);
     assert.deepEqual(known.map(exists), known.map(() => false));
-    assert.deepEqual([...unknown, stillOpen].map(exists), [true, true, true, true, true]);
+    assert.deepEqual([...unknown, stillOpen].map(exists), [...unknown, stillOpen].map(() => true));
   });
 });
 
@@ -243,6 +245,35 @@ test('an entry that changes before the lock is taken is checked again and stays'
     assert.deepEqual([changed, control].map(exists), [true, false]);
   });
 });
+
+for (const step of ['readFile', 'lstat']) {
+  test(`cleanup keeps an equally old unreported entry that replaces the checked one after ${step}`, { timeout: CASE_MS }, async () => {
+    await withTempHome('wsr-outbox-replace-', async (ws) => {
+      await writeFormat(ws.stateDir, FORMAT_VERSION);
+      const file = await addOutbox(ws, CONTROL);
+      const next = path.join(ws.outsideDir, 'next.json');
+      await writeJson(next, { ...JSON.parse(await fsp.readFile(file, 'utf8')), endState: 'FAILED(DEADLINE)', reportPending: true });
+      await setMtime(next, OLD);
+      let locked = false, replaced = false;
+      const after = (name) => async (orig, p, ...a) => {
+        const res = await orig(p, ...a);
+        if (path.basename(String(p)) === 'format.json') locked = true;
+        const last = name === 'readFile' ? `${CONTROL}.json` : 'outbox';
+        if (name === step && locked && read && !replaced && path.basename(String(p)) === last) {
+          replaced = true;
+          await fsp.rename(next, file);
+        }
+        if (name === 'readFile' && locked && path.basename(String(p)) === `${CONTROL}.json`) read = true;
+        return res;
+      };
+      let read = step === 'readFile';
+      const r = await run(ws, ['messages'], { fsOverrides: { readFile: after('readFile'), lstat: after('lstat') } });
+      assert.equal(r.code, EXIT.OK);
+      assert.equal(replaced, true);
+      assert.equal(JSON.parse(await fsp.readFile(file, 'utf8')).reportPending, true);
+    });
+  });
+}
 
 for (const [label, change] of [
   ['an entry replaced by an unreported one', async (ws) => { await addOutbox(ws, CONTROL, { endState: 'FAILED(DEADLINE)', reportPending: true }); return outboxFile(ws, CONTROL); }],
