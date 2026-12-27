@@ -47,7 +47,9 @@ async function findProgramInfo(deps) {
   const win = deps.platform === 'win32';
   const pm = pathMod(deps.platform), name = win ? 'droid.exe' : 'droid';
   let found = null;
-  for (const entry of raw.split(win ? ';' : ':')) {
+  for (const part of raw.split(win ? ';' : ':')) {
+    // Windows allows a PATH entry in double quotes; they are not part of the folder name.
+    const entry = win ? part.replace(/^"(.*)"$/, '$1') : part;
     if (!(win ? WIN_ABS_RE.test(entry) : entry.startsWith('/'))) continue;
     const candidate = pm.join(entry, name);
     try {

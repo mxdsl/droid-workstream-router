@@ -17,6 +17,10 @@ function resolveBase(env) {
   let u;
   try { u = new URL(raw); } catch { throw new RestError('BAD_BASE', 'Invalid FACTORY_API_BASE_URL'); }
   if (u.protocol !== 'https:') throw new RestError('BAD_BASE', 'FACTORY_API_BASE_URL must use https:');
+  // Endpoints are appended to this text. The raw text also shows an empty `?` or `#`, which URL reports as absent.
+  if (u.username || u.password || /[?#]/.test(raw)) {
+    throw new RestError('BAD_BASE', 'FACTORY_API_BASE_URL must not contain a query, a fragment or credentials');
+  }
   return u.toString().replace(/\/+$/, '');
 }
 

@@ -3,6 +3,16 @@
 One section per release, newest first. Note user-facing changes under "Unreleased"; a release renames that
 section to `## v<version>`.
 
+## Unreleased
+
+- Fixed: `wsr team add` with a template no longer leaves an open seat when the API key is missing or refused (HTTP 401).
+  It reports that error instead.
+- Fixed: `enable` and `disable` of the auto-updater no longer write over a `config.json` that is unreadable or invalid.
+  They change nothing and name the reason. `disable` still works when the file is missing.
+- Fixed: on Windows, the router finds `droid.exe` in a `PATH` entry that is written in double quotes.
+- Changed: `FACTORY_API_BASE_URL` with a query, a fragment or credentials is refused with `BAD_BASE`. A path prefix is
+  still allowed.
+
 ## v2.12.0
 
 - Fixed: the note that `wsr team drop` prints for an unclear start is in English.

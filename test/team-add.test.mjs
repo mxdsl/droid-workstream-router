@@ -870,6 +870,34 @@ test('unclear start (timeout, 500, 201 without sessionId) -> UNCLEAR exit 3 with
   }
 });
 
+test('start refused for the API key (HTTP 401, key missing at the send) -> original error, exit 1, no open seat, project can be closed', async () => {
+  for (const [label, spec, dropKey, code, posts] of [
+    ['401', { status: 401, json: { error: 'expired' } }, false, 'AUTH', 1],
+    ['no key', { status: 201, json: {} }, true, 'NO_KEY', 0],
+  ]) {
+    await withTempHome(async (tmp) => {
+      const mainId = uid(1);
+      const { stateDir } = await setupActiveProject(tmp, mainId);
+      const e = makeEnv(tmp, {
+        env: { FACTORY_SESSION_ID: mainId },
+        routes: { 'POST /api/v0/sessions/workstreams': () => spec },
+      });
+      if (dropKey) {
+        // The first id is drawn after the preflight, so the key is gone only at the send.
+        const { randomUUID } = e.deps;
+        e.deps.randomUUID = () => { delete e.deps.env.FACTORY_API_KEY; return randomUUID(); };
+      }
+      assert.equal(await runCli(['team', 'add', '--template', 'dev', '--model', 'model-orch', '--agent-model', 'model-agent'], e.deps), EXIT.FAIL, label);
+      assert.equal(e.posts().length, posts, label);
+      assert.match(e.err.join('\n'), new RegExp(`^${code}: .*FACTORY_API_KEY`, 'm'), label);
+      const seats = (await readOnlyProject(stateDir)).slots;
+      assert.deepEqual(seats.map((s) => s.state), ['DISCARDED'], label);
+      const close = makeEnv(tmp, { env: { FACTORY_SESSION_ID: mainId } });
+      assert.equal(await runCli(['project', 'close'], close.deps), EXIT.OK, label);
+    });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 10. Redaction on start POST, CHECK, ASSIGN, planned WORK, NACK(OCCUPIED) + required io.redact
 // ---------------------------------------------------------------------------
