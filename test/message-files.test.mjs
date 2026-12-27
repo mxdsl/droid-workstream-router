@@ -1095,7 +1095,7 @@ test('L5 missing handoff file on handoff new, handoff new --replace, handoff new
 });
 
 // ===========================================================================
-// A1..A4: 7-day sweep rules, own input protection, and deterministic barriers
+// A1..A4: 2-day sweep rules, own input protection, and deterministic barriers
 // ===========================================================================
 
 test('A1 sweep runs in writing status, tick with due work, and messages', { timeout: CASE_MS }, async () => {
@@ -1245,7 +1245,7 @@ test('A1 writing list (code-version sync only) sweeps an 8-day-old file in messa
   });
 });
 
-test('A1 non-writing runs (--dry, list without writes, update-check, idle tick) do not sweep (control)', { timeout: CASE_MS }, async () => {
+test('A1 non-writing runs (--dry, list without writes, update-check) do not sweep (control)', { timeout: CASE_MS }, async () => {
   await withTempHome('wsr-a1-nosweep-', async (ws) => {
     await writeFormat(ws.stateDir, FORMAT_VERSION);
     await fsp.mkdir(ws.messagesDir, { recursive: true });
@@ -1256,7 +1256,7 @@ test('A1 non-writing runs (--dry, list without writes, update-check, idle tick) 
     const { updateCheck } = await setupUpdateCheckFixture(ws.home, ws.stateDir);
     const routes = makeSessionRoutes([{ id: uid(1), title: 'Self', computerId: COMP_MAIN }]);
 
-    for (const argv of [['status', '--dry'], ['status', '--dry', '--json'], ['list'], ['update-check'], ['tick']]) {
+    for (const argv of [['status', '--dry'], ['status', '--dry', '--json'], ['list'], ['update-check']]) {
       const e = makeEnv(ws.home, { routes, updateCheck });
       assertStateInTemp(ws.home, argv, e.deps);
       assert.equal(await runCli(argv, e.deps), EXIT.OK, `${argv.join(' ')}: ${JSON.stringify(e.err)}`);
@@ -1265,15 +1265,15 @@ test('A1 non-writing runs (--dry, list without writes, update-check, idle tick) 
   });
 });
 
-test('A2 sweep deletes files older than 7*24h and keeps exactly 7*24h, 6 days, subfolders, and links', { timeout: CASE_MS }, async () => {
+test('A2 sweep deletes files older than 2*24h and keeps exactly 2*24h, 1 day, subfolders, and links', { timeout: CASE_MS }, async () => {
   await withTempHome('wsr-a2-ages-', async (ws) => {
     await writeFormat(ws.stateDir, FORMAT_VERSION);
     await fsp.mkdir(path.join(ws.messagesDir, 'sub'), { recursive: true });
 
     const f8d = path.join(ws.messagesDir, 'age-8d.txt');
-    const f7dPlus1s = path.join(ws.messagesDir, 'age-7d-plus-1s.txt');
-    const fExact7d = path.join(ws.messagesDir, 'age-exact-7d.txt');
-    const f6d = path.join(ws.messagesDir, 'age-6d.txt');
+    const f2dPlus1s = path.join(ws.messagesDir, 'age-2d-plus-1s.txt');
+    const fExact2d = path.join(ws.messagesDir, 'age-exact-2d.txt');
+    const f1d = path.join(ws.messagesDir, 'age-1d.txt');
     const fSubOld = path.join(ws.messagesDir, 'sub', 'old-in-sub.txt');
     const fSeamLink = path.join(ws.messagesDir, 'seam-link-8d.txt');
     const fOutside = path.join(ws.outsideDir, 'outside-8d.txt');
@@ -1281,9 +1281,9 @@ test('A2 sweep deletes files older than 7*24h and keeps exactly 7*24h, 6 days, s
 
     await Promise.all([
       fsp.writeFile(f8d, '8d\n', 'utf8'),
-      fsp.writeFile(f7dPlus1s, '7d+1s\n', 'utf8'),
-      fsp.writeFile(fExact7d, '7d\n', 'utf8'),
-      fsp.writeFile(f6d, '6d\n', 'utf8'),
+      fsp.writeFile(f2dPlus1s, '2d+1s\n', 'utf8'),
+      fsp.writeFile(fExact2d, '2d\n', 'utf8'),
+      fsp.writeFile(f1d, '1d\n', 'utf8'),
       fsp.writeFile(fSubOld, 'sub8d\n', 'utf8'),
       fsp.writeFile(fSeamLink, 'link8d\n', 'utf8'),
       fsp.writeFile(fOutside, 'outside8d\n', 'utf8'),
@@ -1292,9 +1292,9 @@ test('A2 sweep deletes files older than 7*24h and keeps exactly 7*24h, 6 days, s
 
     await Promise.all([
       setMtime(f8d, T0 - 8 * DAY),
-      setMtime(f7dPlus1s, T0 - 7 * DAY - 1000),
-      setMtime(fExact7d, T0 - 7 * DAY),
-      setMtime(f6d, T0 - 6 * DAY),
+      setMtime(f2dPlus1s, T0 - 2 * DAY - 1000),
+      setMtime(fExact2d, T0 - 2 * DAY),
+      setMtime(f1d, T0 - DAY),
       setMtime(fSubOld, T0 - 8 * DAY),
       setMtime(path.join(ws.messagesDir, 'sub'), T0 - 8 * DAY),
       setMtime(fSeamLink, T0 - 8 * DAY),
@@ -1316,9 +1316,9 @@ test('A2 sweep deletes files older than 7*24h and keeps exactly 7*24h, 6 days, s
     assert.equal(await runCli(['messages'], e.deps), EXIT.OK, JSON.stringify(e.err));
 
     assert.equal(exists(f8d), false, '8-day-old file must be deleted');
-    assert.equal(exists(f7dPlus1s), false, '7d+1s old file must be deleted');
-    assert.equal(exists(fExact7d), true, 'file aged exactly 7*24h must be kept');
-    assert.equal(exists(f6d), true, '6-day-old file must be kept');
+    assert.equal(exists(f2dPlus1s), false, '2d+1s old file must be deleted');
+    assert.equal(exists(fExact2d), true, 'file aged exactly 2*24h must be kept');
+    assert.equal(exists(f1d), true, '1-day-old file must be kept');
     assert.equal(exists(fSubOld), true, '8-day-old file in subfolder must be kept');
     assert.equal(exists(fSeamLink), true, 'symlink in messages/ must be kept');
     assert.equal(exists(dirLink), true, 'junction/dir-symlink in messages/ must be kept');

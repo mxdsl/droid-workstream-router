@@ -25,6 +25,9 @@ section to `## v<version>`.
 - Fixed: work and answers left open in a project that was closed after its main was archived no longer stay in
   `wsr status` for good.
 - Fixed: a missing API key no longer keeps `wsr tick` from closing a finished project.
+- Changed: finished message records in `outbox/` and old files in `messages/` are now deleted 2 days after their last
+  change (down from 7 days for `messages/`), including on an otherwise idle `wsr tick`. Open entries, unreported
+  results, records still needed by a running handoff or an unsent seat notice, and unreadable files are kept.
 
 ## v2.12.0
 

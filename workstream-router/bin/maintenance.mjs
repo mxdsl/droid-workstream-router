@@ -1,6 +1,7 @@
 import { RestError, createRest } from './rest.mjs';
 import {
-  StateError, assertCurrentFormat, checkState, readUninstallMark, resolveStateDir, syncCodeVersion,
+  StateError, assertCurrentFormat, checkState, hasSweepWork, readUninstallMark, resolveStateDir,
+  syncCodeVersion, withState,
 } from './state.mjs';
 import {
   MAX_DUE_RETRIES, filterUnblockedOutbox, finalizeBlockedOutbox,
@@ -161,6 +162,9 @@ export async function runTick(argv, deps) {
     );
     if (!due && !mainComp && !succMissing && !restart && !mainCandidates.length && !archiveCandidates.length
       && !closingPlan.needsPrep && !closingPlan.needsSend && !closingPlan.needsComplete) {
+      if (format && !d._wsrRun.swept && await hasSweepWork(dir, d)) {
+        await withState(argv, d, () => {}, { ifExists: true }).catch(() => {});
+      }
       return 0;
     }
     const reports = [];

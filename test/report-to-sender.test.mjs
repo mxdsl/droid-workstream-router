@@ -773,8 +773,8 @@ test('wsr uninstall prints foreign results', { timeout: CASE_MS }, async () => {
   });
 });
 
-test('question redirected by MAIN_SWITCH during receive fails with 403: held for asking session once, hidden from foreign', { timeout: CASE_MS }, async () => {
-  await withTempHome('wsr-sender-redirect-403-', async (ws) => {
+for (const [status, endState] of [[401, 'FAILED(AUTH)'], [403, 'FAILED(NO_ACCESS)']]) test(`question redirected by MAIN_SWITCH during receive fails with ${status}: held for asking session once, hidden from foreign`, { timeout: CASE_MS }, async () => {
+  await withTempHome(`wsr-sender-redirect-${status}-`, async (ws) => {
     await seedBaseState(ws.stateDir);
     const projId = uid(50);
     const roleId = uid(51);
@@ -830,26 +830,26 @@ test('question redirected by MAIN_SWITCH during receive fails with 403: held for
     const routes = {
       [`POST ${msgsPath(NEW_MAIN)}`]: (rec) => {
         newMainPosts += 1;
-        // ACK for MAIN_SWITCH succeeds; redirected QUESTION gets HTTP 403.
+        // ACK for MAIN_SWITCH succeeds; redirected QUESTION is refused.
         if (String(rec.body?.text ?? '').startsWith('[wsr/1 ACK ')) {
           return { status: 200, json: { ok: true } };
         }
-        return { status: 403, json: { error: 'forbidden' } };
+        return { status, json: { error: 'refused' } };
       },
-      'POST /api/v0/droid/execute': { status: 403, json: { error: 'forbidden' } },
+      'POST /api/v0/droid/execute': { status, json: { error: 'refused' } },
     };
     const clock = { t: T0 };
 
     const rRecv = await runCmd(ws, ['receive', mwMsg.body], { session: MEMBER, clock, routes });
     assert.equal(rRecv.code, EXIT.OK);
     assert.ok(rRecv.out[0].startsWith(`receive: MAIN_SWITCH e=${mwEvId}`), `got: ${JSON.stringify(rRecv.out)}`);
-    assert.equal(rRecv.out.some((l) => l.includes('FAILED(NO_ACCESS)')), false);
+    assert.equal(rRecv.out.some((l) => l.includes(endState)), false);
     assert.equal(newMainPosts, 2);
 
     const afterRecv = await readJson(qFile);
     assert.equal(afterRecv.target.sessionId, NEW_MAIN);
     assert.equal(afterRecv.state, 'DONE');
-    assert.equal(afterRecv.endState, 'FAILED(NO_ACCESS)');
+    assert.equal(afterRecv.endState, endState);
     assert.equal(afterRecv.reportPending, true);
 
     const rForeign = await runCmd(ws, ['status'], { session: FOREIGN, clock });
@@ -860,7 +860,7 @@ test('question redirected by MAIN_SWITCH during receive fails with 403: held for
     const rAsker = await runCmd(ws, ['status'], { session: MEMBER, clock });
     assert.equal(rAsker.code, EXIT.FAIL);
     assert.deepEqual(rAsker.out, [
-      `${qEvId} QUESTION to "DemoProj": FAILED(NO_ACCESS)`,
+      `${qEvId} QUESTION to "DemoProj": ${endState}`,
       'no open events',
     ]);
     assert.equal(Object.hasOwn(await readJson(qFile), 'reportPending'), false);
