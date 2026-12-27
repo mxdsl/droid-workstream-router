@@ -293,8 +293,9 @@ export async function handleSlotReply(ctx, { out, outEvent, safeText, formatEven
     if (!ev) return null;
     const now = d.now(), hadDecisive = (ev.log ?? []).some(isDecisiveReply);
     const mwMatch = ev.typ === 'MAIN_SWITCH' && Boolean(s.mainSwitch && eqId(s.mainSwitch.handoffId, ev.handoffId) && eqId(s.mainSwitch.to, reply.from));
+    const mwSwitched = ev.typ === 'MAIN_SWITCH' && !eqId(s.sessionId, reply.from);
     const isCurrentMain = Boolean(p.main?.sessionId) && eqId(p.main.sessionId, ownId);
-    const rawNext = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: mwMatch && reply.typ === 'ACK' });
+    const rawNext = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: (mwMatch || mwSwitched) && reply.typ === 'ACK' });
     const forCurrentMain = Boolean(p.main?.sessionId) && !isCurrentMain && Boolean(rawNext.endState) && exitOf(rawNext) > 0;
     const nextEv = forCurrentMain && !ev.endState ? { ...rawNext, reportPending: true } : rawNext;
     if (ev.endState === 'REDIRECTED') {

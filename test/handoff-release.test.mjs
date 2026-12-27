@@ -9,6 +9,7 @@ import { EXIT, runCli } from '../workstream-router/bin/wsr.mjs';
 import { STATE_DIR_NAME, resolveStateDir } from '../workstream-router/bin/state.mjs';
 import { buildMessage, buildReply, parseHeader, pathMod } from '../workstream-router/bin/delivery.mjs';
 import { reuseSetup } from './helpers/reuse-setup.mjs';
+import { switchByHand } from './helpers/main-handoff.mjs';
 import '../test-helpers/skip-disk-sync.mjs';
 
 // Seam tests for child handoff — S5 (release: V1, V2, A4, copy cut), S6 (predecessor side: V3), S9 (full run: done_when).
@@ -677,6 +678,66 @@ const code = await runCli(argv, deps);
 await saveMarker();
 process.exit(code);
 `;
+
+test('child handoff S5a2: seat handoff while the predecessor has not confirmed a main change: the release comes from the main it knows, its MAIN_SWITCH ends, the main change completes, late replies are harmless', { timeout: CASE_MS }, async () => {
+  for (const received of [false, true]) {
+    await withTempWorkspace(async (ws) => {
+      const clock = { t: T0 }, label = received ? 'MAIN_SWITCH received, ACK late' : 'MAIN_SWITCH not received';
+      const ctx = await setupActiveProject(ws, { clock });
+      const { projFile, mainId: oldMain, childId, seat, mainStateDir } = ctx;
+      const newMain = uid(4);
+      const rAsk = await runAsk(ws, { routes: ctx.routes, mainId: oldMain, seatName: seat.name, clock, uuidStart: 300 });
+      const kw = parsePasscodeFromOut(rAsk.out);
+
+      const { mainSwitchEventIds: [mwId], takeoverEventId } = await switchByHand({
+        stateDir: mainStateDir, successorId: newMain, at: new Date(clock.t).toISOString(),
+      });
+      const oldMainRoute = { [`POST ${msgsPath(oldMain)}`]: { status: 200, json: { ok: true } } };
+      const newMainRoute = { [`POST ${msgsPath(newMain)}`]: { status: 200, json: { ok: true } } };
+      const routes = { ...ctx.routes, ...newMainRoute };
+      const slotEvent = async (match) => (await readJson(projFile)).slots[0].events.find(match);
+
+      let lateAck = null;
+      if (received) {
+        const rMw = await deliverText(ws.childHome, ws.workDir, childId, (await slotEvent((e) => e.eventId === mwId)).body, { routes, clock, uuidStart: 330 });
+        assert.equal(rMw.code, EXIT.OK, JSON.stringify(rMw.err));
+        lateAck = rMw.posts().find((c) => c.path === msgsPath(newMain) && headerTyp(c.body.text) === 'ACK').body.text;
+      }
+
+      const flow = await driveNewToConfirm(ws, { ...ctx, routes, mainId: newMain }, { clock, uuidBase: 400, alreadyAskedKw: kw });
+      const swRoutes = { ...flow.succRoutes, ...oldMainRoute };
+      const rSw = await deliverText(ws.mainHome, ws.workDir, newMain, flow.okBody, { routes: swRoutes, clock, uuidStart: 600 });
+      assert.equal(rSw.code, EXIT.OK, `${label}: ${JSON.stringify(rSw.err)}`);
+      const mwEnded = await slotEvent((e) => e.eventId === mwId);
+      assert.equal(mwEnded.state, 'DONE', label);
+      assert.equal(mwEnded.endState, 'FAILED(SWITCHED)', label);
+      assert.equal((await readJson(projFile)).slots[0].mainSwitch ?? null, null, label);
+
+      const relEv = await slotEvent((e) => e.typ === 'PREDECESSOR_RELEASE');
+      assert.equal(parseHeader(relEv.header).from, oldMain, label);
+      const rRel = await deliverText(ws.childHome, ws.workDir, childId, relEv.body, { routes: swRoutes, clock, uuidStart: 620 });
+      assert.equal(rRel.code, EXIT.OK, `${label}: ${JSON.stringify(rRel.err)}`);
+      assert.equal((await readJson(path.join(ws.childHome, STATE_DIR_NAME, 'sessions', `${childId}.json`))).membership ?? null, null, label);
+      const relAck = rRel.posts().find((c) => c.path === msgsPath(oldMain) && headerTyp(c.body.text) === 'ACK');
+      const rRelAck = await deliverText(ws.mainHome, ws.workDir, oldMain, relAck.body.text, { routes: swRoutes, clock, uuidStart: 640 });
+      assert.equal(rRelAck.code, EXIT.OK, `${label}: ${JSON.stringify(rRelAck.err)}`);
+      assert.equal((await slotEvent((e) => e.typ === 'PREDECESSOR_RELEASE')).endState, 'CONFIRMED', label);
+
+      if (lateAck) {
+        const rLate = await deliverText(ws.mainHome, ws.workDir, newMain, lateAck, { routes: swRoutes, clock, uuidStart: 660 });
+        assert.equal(rLate.code, EXIT.OK, `${label}: ${JSON.stringify(rLate.out)}`);
+        assert.equal((await slotEvent((e) => e.eventId === mwId)).endState, 'CONFIRMED', label);
+      }
+
+      const takeAck = buildReply({ typ: 'ACK', ref: takeoverEventId, from: newMain, target: oldMain });
+      await deliverText(ws.mainHome, ws.workDir, oldMain, takeAck, { routes: swRoutes, clock, uuidStart: 680 });
+      const p = await readJson(projFile);
+      assert.equal(typeof p.handoffs.find((h) => h.kind === 'main').completedAt, 'string', `${label}: main change must complete`);
+      assert.equal(p.slots[0].state, 'ACTIVE', label);
+      assert.equal(p.slots[0].sessionId, flow.succId, label);
+    });
+  }
+});
 
 test('child handoff S5b: child process exit after switch write before release POST -> next tick sends PREDECESSOR_RELEASE once; retries continue while project is closing and with released seat', { timeout: CASE_MS }, async () => {
   const cliUrl = new URL('../workstream-router/bin/wsr.mjs', import.meta.url).href;

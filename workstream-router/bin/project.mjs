@@ -8,7 +8,7 @@ import {
 import {
   DEADLINE_MS, UUID_RE, buildMessage, makeReport, normalizeText, parseHeader, runAttempt,
 } from './delivery.mjs';
-import { findActiveMainProject, liveHandoff, readSession } from './receive.mjs';
+import { findActiveMainProject, liveHandoff, liveHandoffReservation, readSession } from './receive.mjs';
 import { findProgram } from './models.mjs';
 
 export const HOME_PAGE_LIMIT = 50;
@@ -342,9 +342,10 @@ export function makeSlotEv(typ, p, s, eventId, now, sender, text, extra = {}) {
   };
 }
 
+export const knownMainOf = (p, s) => (isMainSwitchUnconfirmed(s) ? s.mainSwitch.from : p.main.sessionId);
+
 export function makeReleaseEv(p, s, eventId, now, sender) {
-  const from = isMainSwitchUnconfirmed(s) ? s.mainSwitch.from : p.main.sessionId;
-  return makeSlotEv('RELEASE', p, s, eventId, now, sender, `project=${sender}`, { from });
+  return makeSlotEv('RELEASE', p, s, eventId, now, sender, `project=${sender}`, { from: knownMainOf(p, s) });
 }
 
 
@@ -575,7 +576,7 @@ async function scanUninstallBlockers(dir, d) {
   const memberships = [];
   const now = d.now();
   for (const { id, data: s } of sessions) {
-    const m = s?.membership ?? liveHandoff(s, now);
+    const m = s?.membership ?? await liveHandoffReservation(dir, id, s, now, d);
     if (m != null) {
       const pn = m.projectName ?? m.projectId ?? null;
       memberships.push({ sessionId: id, projectId: m.projectId ?? null, projectName: pn });

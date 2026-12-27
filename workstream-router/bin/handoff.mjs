@@ -9,7 +9,7 @@ import {
 } from './delivery.mjs';
 import {
   D1_KEYS, HANDOFF_DATA_MAX_BYTES, HANDOFF_REF_RE, MAIN_EXTRA_KEYS,
-  liveHandoff, readSession, sendReply, validateD1Value, validateMainExtra,
+  isMainReservationCompleted, liveHandoff, liveHandoffReservation, readSession, sendReply, validateD1Value, validateMainExtra,
 } from './receive.mjs';
 import { verifyModel } from './models.mjs';
 import {
@@ -18,7 +18,7 @@ import {
   cleanTitle, predecessorReleaseEvOf, predecessorReleaseOk, fail,
   findRole, findSeat, findSlot, hasLocalArchiveEvidence, isArchiveFinal,
   isDecisiveReply, isEventHeldForSeat, isMainSwitchUnconfirmed,
-  keyOf, listHostWorkstreams, lockMain, lockProj, mainAsSeat, mainSwitchBlockers,
+  keyOf, knownMainOf, listHostWorkstreams, lockMain, lockProj, mainAsSeat, mainSwitchBlockers,
   makeSlotEv, maybeCompleteMainHandoffs, openHandoffOf, openProjects, planned, putBy, putEv, putRole, putSlot,
   readConfig, readProject, readSessionInfo, releaseEndMs, requireMain, saveSlot,
   scanProjects, sendPlannedMainEvent, slot8Of, stateOf, stripCopyOf, writeProj,
@@ -383,7 +383,8 @@ function runHandoffMainSwitch(ctx, key) {
 }
 
 async function prepareHandoffAsk(ctx, ownId) {
-  const proj = await requireMain(ctx.dir, ownId, ctx.deps);
+  if (!ctx.opts.dry) await maintainDueHandoffs(ctx);
+  const proj = expireHandoffsInProj(await requireMain(ctx.dir, ownId, ctx.deps), ctx.deps.now().getTime()).proj;
   assertNotLocked(proj);
   assertNoOpenMainHandoff(proj);
   const seat = findSeat(proj, ctx.opts.seat);
@@ -396,13 +397,15 @@ async function prepareHandoffAsk(ctx, ownId) {
 
 function runHandoffAsk(ctx, key) {
   const { rest, deps: d, handoff: { proj, seat: preSeat } } = ctx;
-  return lockMain(ctx, proj.projectId, async (sdir, p) => {
-    assertNoOpenMainHandoff(p);
-    const seat = findSlot(p, preSeat.roleId);
-    checkHandoffSeat(p, seat, 'handoff ask');
-    if (openHandoffOf(p, seat.roleId)) {
-      fail('HANDOFF_OPEN', 'a handoff for this seat is open; wait for its result or run `wsr handoff abort <seat>` first');
-    }
+  return lockMain(ctx, proj.projectId, async (sdir, rawP) => {
+    const exp = expireHandoffsInProj(rawP, d.now().getTime()), p = exp.proj, seat = findSlot(p, preSeat.roleId);
+    try {
+      assertNoOpenMainHandoff(p);
+      checkHandoffSeat(p, seat, 'handoff ask');
+      if (openHandoffOf(p, seat.roleId)) {
+        fail('HANDOFF_OPEN', 'a handoff for this seat is open; wait for its result or run `wsr handoff abort <seat>` first');
+      }
+    } catch (err) { if (exp.changed) await writeProj(sdir, p, d); throw err; }
     const now = d.now(), slot8 = slot8Of(seat), passcode = `handoff-${slot8}-${d.randomUUID().slice(0, 8).toLowerCase()}`;
     const eventId = d.randomUUID();
     const text = [
@@ -887,7 +890,9 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
     const openSet = new Set((h.openAtStart ?? []).map((x) => x.toLowerCase())), beforeSet = new Set((h.beforeStart ?? []).map((x) => x.toLowerCase()));
     const copies = [];
     const nextEvents = endHandoffData((seat.events ?? []).map((ev) => {
-      if (ev.request) return ev.endState ? ev : { ...ev, state: 'DONE', endState: 'FAILED(SWITCHED)' };
+      if (ev.request || (ev.typ === 'MAIN_SWITCH' && eqId(ev.target?.sessionId, h.from))) {
+        return ev.endState ? ev : { ...ev, state: 'DONE', endState: 'FAILED(SWITCHED)' };
+      }
       if ((ev.typ !== 'WORK' && ev.typ !== 'ANSWER') || !eqId(ev.target?.sessionId, h.from)
         || (!openSet.has(ev.eventId.toLowerCase()) && beforeSet.has(ev.eventId.toLowerCase()))) return ev;
       let base = stripCopyOf(bodyTextOf(ev.body));
@@ -908,12 +913,15 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
       'This role moved to the successor session. Do not continue work for it. Run `wsr archive-self`; if it cannot archive this session, show its output to the user.',
     ].join('\n');
     const predRelEv = {
-      ...makeSlotEv('RELEASE', proj, seat, predRelId, now, sender, predRelText, { targetId: h.from, handoffId: h.handoffId }),
+      ...makeSlotEv('RELEASE', proj, seat, predRelId, now, sender, predRelText, {
+        from: knownMainOf(proj, seat), targetId: h.from, handoffId: h.handoffId,
+      }),
       typ: 'PREDECESSOR_RELEASE',
     };
     const nextModels = h.model ? { ...(seat.models ?? {}), orchestrator: h.model } : seat.models;
+    const { mainSwitch: _ms, ...baseSeat } = seat;
     const nextSeat = {
-      ...seat, sessionId: h.to, hostComputerId: h.toHost, models: nextModels, request: null,
+      ...baseSeat, sessionId: h.to, hostComputerId: h.toHost, models: nextModels, request: null,
       predecessors: [...(seat.predecessors ?? []), h.from], events: [...nextEvents, ...copies, predRelEv],
     };
     const switchedH = {
@@ -955,13 +963,6 @@ export async function handleHandoffOk(ctx, { out, err, safeText, formatEventLine
 
 const matchHandoffId = (u, arg) => (UUID_RE.test(arg) ? eqId(u.handoffId, arg) : u.handoffId.slice(0, 8).toLowerCase() === arg.toLowerCase());
 
-async function isMainReservationCompleted(dir, sid, u, d) {
-  if (u?.kind !== 'main' || !UUID_RE.test(u.projectId ?? '')) return false;
-  const p = await readProject(dir, u.projectId, d);
-  if (!p || !eqId(p.main?.sessionId, sid)) return false;
-  return (p.handoffs ?? []).some((h) => h.kind === 'main' && eqId(h.handoffId, u.handoffId) && h.state === 'SWITCHED' && eqId(h.to, sid));
-}
-
 export async function clearCompletedMainReservation(ctx, ownId = '', skipAck = null) {
   const d = ctx.deps, sid = ownId || (typeof d.env?.FACTORY_SESSION_ID === 'string' ? d.env.FACTORY_SESSION_ID.trim() : '');
   if (!UUID_RE.test(sid)) return;
@@ -980,8 +981,7 @@ async function scanLiveConfirmations(dir, d) {
   const sessions = await scanSessionRecords(dir, d);
   const out = [], now = d.now();
   for (const { id, data } of sessions) {
-    const u = liveHandoff(data, now);
-    if (await isMainReservationCompleted(dir, id, u, d)) continue;
+    const u = await liveHandoffReservation(dir, id, data, now, d);
     const lastId = u?.phase === 'CONFIRMED' ? (u.ok ?? []).at(-1) : null;
     if (lastId) out.push({ id, u, lastId, ev: await readJsonOrNull(d.fs, outboxEventPath(dir, lastId, d)) });
   }
