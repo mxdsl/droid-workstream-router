@@ -47,6 +47,7 @@ export async function runPreCommandMaintenance(
   ctx,
   { cmd, ownId, parsed, onReport, onHint, onReportPartial, onFlushRest },
 ) {
+  ctx = { ...ctx, cmd: cmd ?? ctx.cmd, ownId: ownId ?? ctx.ownId ?? '' };
   const d = ctx.deps;
   const dir = ctx.dir;
   const reports = [];

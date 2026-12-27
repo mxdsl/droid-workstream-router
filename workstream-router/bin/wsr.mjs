@@ -278,13 +278,17 @@ const eventHead = (ev) => `${safeText(ev.eventId)} ${safeText(ev.typ ?? 'MSG')} 
 function formatEventLine(ev, now, sentIsSuccess = false) {
   const head = eventHead(ev);
   if (ev.endState) {
+    const suffix = ev.foreign && ev.sentBy ? ` (sent by session ${safeText(ev.sentBy)})` : '';
     if (sentIsSuccess) {
       const ref = ev.refusal ?? refusalInfo(ev);
       if (ref) {
-        return `${head}not sent: ${safeText(ref.reason)}.${ref.alreadyReported ? ' Already reported when you sent it.' : ''}`;
+        const already = ref.alreadyReported
+          ? (ev.foreign ? ' Already reported when it was sent.' : ' Already reported when you sent it.')
+          : '';
+        return `${head}not sent: ${safeText(ref.reason)}.${already}${suffix}`;
       }
     }
-    return `${head}${safeText(ev.endState)}${ev.endState === 'PROVEN_IN_HISTORY' ? ' (without processing confirmation)' : ''}`;
+    return `${head}${safeText(ev.endState)}${ev.endState === 'PROVEN_IN_HISTORY' ? ' (without processing confirmation)' : ''}${suffix}`;
   }
   const retry = decide(ev, now).nextRetryAt;
   return `${head}open until ${safeText(ev.deadlineAt ?? '-')}${retry ? `, retry after ${safeText(retry)}` : ''}`;

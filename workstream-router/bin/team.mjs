@@ -7,7 +7,8 @@ import {
 } from './state.mjs';
 import {
   MAX_ATTEMPTS, MAX_DUE_RETRIES, UUID_RE, buildReply, checkHistory, decide, exitOf,
-  filterUnblockedOutbox, makeReport, normalizeText, recordReply, runAttempt, selectDue, sendOne,
+  filterUnblockedOutbox, makeReport, normalizeText, recordReply, reportDecision, runAttempt,
+  runDueAttempt, selectDue, sendOne,
 } from './delivery.mjs';
 import { HANDOFF_DATA_MAX_BYTES, findActiveMainProject, matchesSenderRecord, parseIncoming, presentMessage, readSession } from './receive.mjs';
 import { POLL_LIMIT_MS, verifyModel } from './models.mjs';
@@ -79,7 +80,7 @@ function parseCatalog(raw, builtin) {
 
 export async function scanEntries(dir, d) {
   return (await scanProjects(dir, d)).flatMap((p) => allRoles(p).flatMap((s) => (s.events ?? [])
-    .map((ev) => ({ pid: p.projectId, rid: s.roleId, ev }))));
+    .map((ev) => ({ pid: p.projectId, rid: s.roleId, owner: p.main?.sessionId ?? null, ev }))));
 }
 
 export async function scanSlotEvents(dir, d) {
@@ -462,8 +463,9 @@ export async function listDueSlots(ctx) {
 }
 
 export async function takeHeldSlotReports(ctx) {
-  const d = ctx.deps;
-  if (!(await scanEntries(ctx.dir, d)).some((x) => x.ev.reportPending)) return [];
+  const d = ctx.deps, now = d.now();
+  const canTake = ({ ev, owner }) => Boolean(ev.reportPending) && reportDecision(ev, owner, ctx, now).report;
+  if (!(await scanEntries(ctx.dir, d)).some(canTake)) return [];
   return withState(ctx.argv, d, async ({ dir: sdir }) => {
     const out = [];
     try {
@@ -471,9 +473,11 @@ export async function takeHeldSlotReports(ctx) {
         if (!ev.reportPending) continue;
         const p = await readProject(sdir, pid, d), s = findRole(p, rid);
         if (!p || !s) continue;
+        const dec = reportDecision(ev, p.main?.sessionId ?? null, ctx, d.now());
+        if (!dec.report) continue;
         const { reportPending, ...rest } = ev;
         await saveRole(sdir, p, putEv(s, rest), d);
-        out.push(makeReport(rest));
+        out.push(makeReport(rest, dec));
       }
     } catch (err) { err.reports = [...out, ...(err.reports ?? [])]; throw err; }
     return out;
@@ -484,7 +488,6 @@ export async function processDueSlots(ctx) {
   const { deadlines, firsts, retries, releases } = await slotDueFor(ctx, ctx.outboxRetriesUsed);
   if (!deadlines.length && !firsts.length && !retries.length && !releases.length) return [];
   const d = ctx.deps, key = keyOf(d), reports = [];
-  const hold = (ev) => (ctx.holdReports ? { ...ev, reportPending: true } : ev);
   const load = async (sdir, { pid, rid, ev: cand }, allowClosed = false) => {
     const p = await readProject(sdir, pid, d);
     if (!p || (!allowClosed && !isProjectOpen(p))) return null;
@@ -497,21 +500,26 @@ export async function processDueSlots(ctx) {
     if (p && s) await writeProj(sdir, maybeCompleteMainHandoffs(syncHandoffEnd(putRole(p, applyEv(s, ev)), ev), d).proj, d);
   };
   const finishUntil = async (sdir, { p, s, ev, h }) => {
-    const next = hold({ ...ev, state: 'DONE', endState: 'FAILED(DEADLINE)' });
+    const dec = reportDecision(ev, p.main?.sessionId ?? null, ctx, d.now());
+    const next = { ...ev, state: 'DONE', endState: 'FAILED(DEADLINE)', ...(dec.report ? {} : { reportPending: true }) };
     await writeProj(sdir, maybeCompleteMainHandoffs(putRole(setHandoff(p, h, 'DISCARDED', 'DEADLINE'), putEv(s, next)), d).proj, d);
-    reports.push(makeReport(next));
+    if (ctx.holdReports || dec.report) reports.push(makeReport(next, dec));
   };
   const finish = async (sdir, { p, s, ev }, dec) => {
-    const next = hold({
-      ...ev, state: 'DONE', endState: dec.action === 'history' ? await checkHistory(ctx.rest, ev) : dec.endState,
-      ...(ev.typ === 'PREDECESSOR_RELEASE' ? { endedAt: d.now().toISOString() } : {}),
-    });
+    const endState = dec.action === 'history' ? await checkHistory(ctx.rest, ev) : dec.endState;
+    const now = d.now();
+    const rdec = reportDecision(ev, p.main?.sessionId ?? null, ctx, now);
+    const next = {
+      ...ev, state: 'DONE', endState,
+      ...(ev.typ === 'PREDECESSOR_RELEASE' ? { endedAt: now.toISOString() } : {}),
+      ...(rdec.report ? {} : { reportPending: true }),
+    };
     await writeProj(sdir, maybeCompleteMainHandoffs(syncHandoffEnd(putRole(p, applyEv(s, next)), next), d).proj, d);
-    reports.push(makeReport(next));
+    if (ctx.holdReports || rdec.report) reports.push(makeReport(next, rdec));
   };
   const attempt = async (sdir, { p, s, ev }) => {
-    const next = await runAttempt(sdir, ev, ctx.rest, d, { save: saveEv(sdir, p.projectId, s.roleId), holdReports: ctx.holdReports });
-    if (next.endState) reports.push(makeReport(next));
+    const rep = await runDueAttempt(sdir, ev, p.main?.sessionId ?? null, ctx, { save: saveEv(sdir, p.projectId, s.roleId) });
+    if (rep) reports.push(rep);
   };
   const step = async (sdir, { first, ...it }) => {
     const cur = await load(sdir, it);

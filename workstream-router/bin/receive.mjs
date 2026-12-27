@@ -526,7 +526,7 @@ export async function runReceive(ctx, io) {
         const curEv = await readJsonOrNull(d.fs, outboxEventPath(sdir, qid, d));
         if (!curEv || curEv.endState || curEv.state !== 'PLANNED' || curEv.attempts?.length) continue;
         if (curEv.formatVersion !== FORMAT_VERSION) throw new StateError('FORMATVERSION', 5, 'Unsupported format version');
-        await runAttempt(sdir, curEv, rest, d, { now: d.now() });
+        await runAttempt(sdir, curEv, rest, d, { now: d.now(), holdReports: true });
       }
     });
   }
