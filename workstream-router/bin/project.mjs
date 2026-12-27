@@ -1,7 +1,7 @@
 import { RestError, UNSAFE_CHAR_RE, redact } from './rest.mjs';
 import {
   FORMAT_VERSION, StateError, UsageError, assertMayWrite, assertNotLocked, configPath, eqId,
-  isPlainObject, isProjectClosing, isProjectOpen,
+  isClosedLeftover, isPlainObject, isProjectClosing, isProjectOpen,
   pathMod, projectPath, readConfigRecord, readProjectRecord, scanProjectRecords,
   scanSessionRecords, updateJson, withState, writeJsonAtomic, writeUninstallMark,
 } from './state.mjs';
@@ -553,22 +553,39 @@ function closeSeatInfo(s) {
   return { slot8, roleId: s.roleId, name: s.name, state, way, deadlineAt };
 }
 
-// Every way to CLOSED goes through here, so no event stays open in a closed project.
-function closeProject(p, nowIso, extra = {}) {
+function endOpenEvents(p, applies = () => true) {
   const ended = [];
   const end = (e) => {
-    if (e.endState) return e;
+    if (e.endState || !applies(e)) return e;
     const done = { ...e, state: 'DONE', endState: 'FAILED(CLOSING)' };
     ended.push(done);
     return done;
   };
-  const cur = { ...p, slots: (p.slots ?? []).map((s) => (s.events ? { ...s, events: s.events.map(end) } : s)) };
-  if (p.mainEvents) cur.mainEvents = p.mainEvents.map(end);
+  const proj = { ...p, slots: (p.slots ?? []).map((s) => (s.events ? { ...s, events: s.events.map(end) } : s)) };
+  if (p.mainEvents) proj.mainEvents = p.mainEvents.map(end);
+  return { proj, ended };
+}
+
+// Every way to CLOSED goes through here, so no event stays open in a closed project.
+function closeProject(p, nowIso, extra = {}) {
+  const { proj: cur, ended } = endOpenEvents(p);
   const { proj } = discardOpenHandoffs(cur, 'CLOSING', 'FAILED(CLOSING)');
   return {
     ended,
     proj: { ...proj, status: 'CLOSED', closedAt: nowIso, ...extra, handoffs: finalizeArchiveOnClose(proj, nowIso) },
   };
+}
+
+// Ends the events that a closed project still holds open and no deadline ends. Local: no report, no REST call.
+export async function endClosedLeftovers(ctx) {
+  const d = ctx.deps, end = (p) => endOpenEvents(p, (ev) => isClosedLeftover(p, ev));
+  for (const cand of await scanProjects(ctx.dir, d)) {
+    if (!end(cand).ended.length) continue;
+    await withState(ctx.argv, d, async ({ dir: sdir }) => {
+      const { proj, ended } = end(await readProject(sdir, cand.projectId, d) ?? {});
+      if (ended.length) await writeProj(sdir, proj, d);
+    });
+  }
 }
 
 function runProjectClose(ctx) {

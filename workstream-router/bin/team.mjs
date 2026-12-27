@@ -15,7 +15,7 @@ import { POLL_LIMIT_MS, verifyModel } from './models.mjs';
 import {
   ASSIGN_UNTIL_MS, CLOSED_OK, CONT_STATES, REJECTED, WAIT_BRIEF, allRoles, applyEv,
   assertNoOpenMainHandoff, assertNotOccupied, assignDeadlineMs, checkOwnership, cleanProjectName,
-  cleanTitle, discardOpenHandoffs, endHeldEvents, fail, findRole, findSeat, findSlot,
+  cleanTitle, discardOpenHandoffs, endClosedLeftovers, endHeldEvents, fail, findRole, findSeat, findSlot,
   isDecisiveReply, isEventHeldForSeat, isMainOrPrev, isMainRole,
   keyOf, listHostWorkstreams, lockMain,
   lockProj, makeReleaseEv, makeSlotEv, maybeCompleteMainHandoffs, nonEmpty, openCopiesOf, openHandoffOf, openProjects, planned, putEv,
@@ -295,7 +295,9 @@ export async function handleSlotReply(ctx, { out, outEvent, safeText, formatEven
     const mwMatch = ev.typ === 'MAIN_SWITCH' && Boolean(s.mainSwitch && eqId(s.mainSwitch.handoffId, ev.handoffId) && eqId(s.mainSwitch.to, reply.from));
     const mwSwitched = ev.typ === 'MAIN_SWITCH' && !eqId(s.sessionId, reply.from);
     const isCurrentMain = Boolean(p.main?.sessionId) && eqId(p.main.sessionId, ownId);
-    const rawNext = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: (mwMatch || mwSwitched) && reply.typ === 'ACK' });
+    // The close ended this event before the seat answered, so its ACK still proves the delivery.
+    const endedByClose = !isProjectOpen(p) && ev.endState === 'FAILED(CLOSING)' && !ev.typ.startsWith('HANDOFF');
+    const rawNext = recordReply(ev, { typ: reply.typ, reason: reply.reason }, now, { allowLateAck: mwMatch || mwSwitched || endedByClose });
     const forCurrentMain = Boolean(p.main?.sessionId) && !isCurrentMain && Boolean(rawNext.endState) && exitOf(rawNext) > 0;
     const nextEv = forCurrentMain && !ev.endState ? { ...rawNext, reportPending: true } : rawNext;
     if (ev.endState === 'REDIRECTED') {
@@ -304,7 +306,7 @@ export async function handleSlotReply(ctx, { out, outEvent, safeText, formatEven
       return { ev: nextEv, redirectedCopy8: copy ? copy.eventId.slice(0, 8) : '-' };
     }
     let ns = putEv(s, nextEv), nextP = putRole(p, ns), hints = [], dataEv = null, dataH = null;
-    const isSeatAck = reply.typ === 'ACK' && SEAT_CONFIRM_STATES.has(ev.typ) && !isMainRole(p, s.roleId);
+    const isSeatAck = reply.typ === 'ACK' && !endedByClose && SEAT_CONFIRM_STATES.has(ev.typ) && !isMainRole(p, s.roleId);
     if (isSeatAck) ({ proj: nextP, seat: ns } = applySeatConfirm(p, s, ev, now, d, redactFn));
     else if (mwMatch && nextEv.endState) {
       const mwUpdate = reply.typ === 'ACK' && nextEv.endState === 'CONFIRMED'
@@ -567,6 +569,7 @@ export async function processDueSlots(ctx) {
   const normalSends = sends.filter((it) => !isRel(it));
   const releaseSends = sends.filter(isRel);
   try {
+    if (deadlines.some((it) => isClosedLeftover(it.p, it.ev))) await endClosedLeftovers(ctx);
     let releaseTargets = releases;
     if (deadlines.length) {
       await withState(ctx.argv, d, async ({ dir: sdir }) => {
@@ -575,10 +578,6 @@ export async function processDueSlots(ctx) {
           const cur = await load(sdir, it, true);
           if (!cur) continue;
           if (isHandoffUntilDue(cur.h, cur.ev, d.now().getTime())) { await finishUntil(sdir, cur); continue; }
-          if (isClosedLeftover(cur.p, cur.ev)) {
-            await saveRole(sdir, cur.p, putEv(cur.s, { ...cur.ev, state: 'DONE', endState: 'FAILED(CLOSING)' }), d);
-            continue;
-          }
           if (!mayEndDeadline(cur.p, cur.ev)) continue;
           const dec = decide(cur.ev, d.now(), { kind: 'slot' });
           if (dec.action === 'history' || dec.action === 'finalize') await finish(sdir, cur, dec);

@@ -8,7 +8,7 @@ import {
 } from './delivery.mjs';
 import { ModelError } from './models.mjs';
 import {
-  findMainCheckCandidates, inspectClosingWork, processClosingCompletion,
+  endClosedLeftovers, findMainCheckCandidates, inspectClosingWork, processClosingCompletion,
   processClosingWork, processMainChecks, readConfig,
 } from './project.mjs';
 import {
@@ -165,7 +165,7 @@ export async function runTick(argv, deps) {
     }
     const reports = [];
     const push = (r) => { if (Array.isArray(r)) reports.push(...r); };
-    // A finished project closes locally, so a REST failure (a missing key too) waits until that is done.
+    // Closing is local work, so a REST failure (a missing key too) waits until that is done.
     let restErr = null;
     try {
       let dueWork = Boolean(due);
@@ -202,7 +202,10 @@ export async function runTick(argv, deps) {
       restErr = err;
     }
     await processClosingCompletion(ctx);
-    if (restErr) throw restErr;
+    if (restErr) {
+      await endClosedLeftovers(ctx);
+      throw restErr;
+    }
     return reports.reduce((m, r) => (typeof r?.exit === 'number' && r.exit > m ? r.exit : m), 0);
   } catch (err) {
     return err instanceof StateError || err instanceof RestError || err instanceof ModelError ? err.exitCode : 1;

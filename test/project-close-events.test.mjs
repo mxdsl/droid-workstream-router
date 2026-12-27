@@ -108,6 +108,21 @@ test('an ACK that arrives after the close is still recorded as confirmation', { 
   });
 });
 
+test('a late ACK does not revive a question that a project still closing has ended', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-close-events-', async (ws) => {
+    const seeded = await createActiveProjectWithSeat({ stateDir: ws.stateDir, mainId: MAIN, childId: CHILD, withRequest: false });
+    await writeJson(seeded.projFile, { ...seeded.proj, closing: CLOSING });
+    const { filePath } = await writeOutboxEntry(ws.stateDir, {
+      eventId: uid(31), typ: 'QUESTION', projectId: seeded.projId, from: CHILD, roleId: seeded.seatRoleId, targetId: MAIN,
+      targetName: 'Main', state: 'DONE', endState: 'FAILED(CLOSING)',
+    });
+    const ack = buildReply({ typ: 'ACK', ref: uid(31), from: MAIN, target: CHILD });
+    const r = await run(ws, ['receive', '-'], { session: CHILD, readStdin: async () => Buffer.from(ack) });
+    assert.equal(r.code, EXIT.FAIL);
+    assert.equal((await readJson(filePath)).endState, 'FAILED(CLOSING)');
+  });
+});
+
 test('automatic close ends every open event, nothing is reported later', { timeout: CASE_MS }, async () => {
   await withTempHome('wsr-close-events-', async (ws) => {
     const { proj, projFile } = await seedFinished(ws, { closing: CLOSING });
@@ -122,8 +137,8 @@ test('automatic close ends every open event, nothing is reported later', { timeo
   });
 });
 
-for (const cmd of ['status', 'tick']) {
-  test(`${cmd} ends work left open in a project that an archived main already closed`, { timeout: CASE_MS }, async () => {
+for (const [cmd, noKey] of [['status'], ['tick'], ['tick', true]]) {
+  test(`${cmd}${noKey ? ' without API key' : ''} ends work left open in a project that an archived main already closed`, { timeout: CASE_MS }, async () => {
     await withTempHome('wsr-close-events-', async (ws) => {
       const { proj, projFile } = await seedFinished(ws, {
         status: 'CLOSED', closing: CLOSING, closedReason: 'MAIN_ARCHIVED', closedAt: at(T0 - MIN), mainEvents: [],
@@ -134,8 +149,8 @@ for (const cmd of ['status', 'tick']) {
       assert.deepEqual(JSON.parse(dry.out[0]).due.map((x) => x.id), [WORK_ID]);
       assert.deepEqual(await fsp.readFile(projFile), bytes);
 
-      const r = await run(ws, [cmd], { session: cmd === 'tick' ? '' : MAIN });
-      assert.equal(r.code, EXIT.OK);
+      const r = await run(ws, [cmd], { session: cmd === 'tick' ? '' : MAIN, env: noKey ? { FACTORY_API_KEY: '' } : {} });
+      assert.equal(r.code, noKey ? EXIT.FAIL : EXIT.OK);
       assert.equal(r.calls.length, 0);
       if (cmd === 'status') assert.deepEqual(r.out, ['no open events']);
       assert.deepEqual((await readJson(projFile)).slots[0].events, [proj.slots[0].events[0], ended(proj.slots[0].events[1])]);
