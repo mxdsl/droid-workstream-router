@@ -3,7 +3,7 @@
 One section per release, newest first. Note user-facing changes under "Unreleased"; a release renames that
 section to `## v<version>`.
 
-## Unreleased
+## v2.12.1
 
 - Fixed: `wsr team add` with a template no longer leaves an open seat when the API key is missing or refused (HTTP 401).
   It reports that error instead.
