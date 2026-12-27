@@ -3,13 +3,15 @@
 One section per release, newest first. Note user-facing changes under "Unreleased"; a release renames that
 section to `## v<version>`.
 
-## Unreleased
+## v2.12.0
 
 - Fixed: the note that `wsr team drop` prints for an unclear start is in English.
 - Changed: the result of a message that ended later is shown only to the session it concerns, once, at its next `wsr`
   command: the sender, or the current main for messages of a project to a seat. Other commands print nothing about it and
   keep their own exit code. This includes commands from a terminal without a session id. If that session does not return,
   the next command shows the result from 24 hours after the message's deadline, with `(sent by session <id>)`.
+  When `wsr receive` handles a reply, it states the stored result of that message again, even if another command has
+  already shown it.
 - Fixed: a question that a main change redirects and that then fails at once is reported to the session that asked it.
 
 ## v2.11.1
