@@ -148,6 +148,19 @@ test('cleanup keeps files it cannot vouch for: other names, a foreign event id, 
   }
 });
 
+test('cleanup deletes every known end state and keeps an unknown one', { timeout: CASE_MS }, async () => {
+  await withTempHome('wsr-outbox-states-', async (ws) => {
+    await writeFormat(ws.stateDir, FORMAT_VERSION);
+    const add = (list, base) => Promise.all(list.map((endState, i) => addOutbox(ws, uid(base + i), { endState })));
+    const known = await add(['CONFIRMED', 'REDIRECTED', 'PROVEN_IN_HISTORY', 'UNVERIFIABLE', 'FAILED(AUTH)', 'FAILED(REJECTED:WRONG_TARGET)'], 720);
+    const unknown = await add([' ', 'NOT_A_STATE', 'FAILED', 'CONFIRMED?'], 740);
+    const stillOpen = await addOutbox(ws, uid(750), { state: 'OPEN' });
+    await idleTick(ws);
+    assert.deepEqual(known.map(exists), known.map(() => false));
+    assert.deepEqual([...unknown, stillOpen].map(exists), [true, true, true, true, true]);
+  });
+});
+
 test('cleanup deletes nothing while a session or project record is unreadable', { timeout: CASE_MS }, async () => {
   for (const sub of ['sessions', 'projects']) {
     await withTempHome('wsr-outbox-unknown-', async (ws) => {
@@ -230,6 +243,38 @@ test('an entry that changes before the lock is taken is checked again and stays'
     assert.deepEqual([changed, control].map(exists), [true, false]);
   });
 });
+
+for (const [label, change] of [
+  ['an entry replaced by an unreported one', async (ws) => { await addOutbox(ws, CONTROL, { endState: 'FAILED(DEADLINE)', reportPending: true }); return outboxFile(ws, CONTROL); }],
+  ['a file behind a folder replaced by a link', async (ws) => {
+    const outbox = path.join(ws.stateDir, 'outbox'), target = path.join(ws.outsideDir, 'foreign');
+    await fsp.cp(outbox, target, { recursive: true, preserveTimestamps: true });
+    await fsp.rename(outbox, path.join(ws.outsideDir, 'moved'));
+    await createDirLink(target, outbox);
+    return path.join(target, `${CONTROL}.json`);
+  }],
+]) {
+  test(`cleanup keeps ${label} while it reads the session records`, { timeout: CASE_MS }, async () => {
+    await withTempHome('wsr-outbox-swap-', async (ws) => {
+      await writeFormat(ws.stateDir, FORMAT_VERSION);
+      await fsp.mkdir(path.join(ws.stateDir, 'sessions'), { recursive: true });
+      await addOutbox(ws, CONTROL);
+      let locked = false, kept = null;
+      const r = await run(ws, ['messages'], {
+        fsOverrides: {
+          readFile: async (orig, p, ...a) => { if (path.basename(String(p)) === 'format.json') locked = true; return orig(p, ...a); },
+          readdir: async (orig, p, ...a) => {
+            if (locked && !kept && path.basename(String(p)) === 'sessions') kept = await change(ws);
+            return orig(p, ...a);
+          },
+        },
+      });
+      assert.equal(r.code, EXIT.OK);
+      assert.notEqual(kept, null);
+      assert.equal(exists(kept), true);
+    });
+  });
+}
 
 test('--dry deletes nothing; a file that cannot be deleted stops neither the command nor the other files', { timeout: CASE_MS }, async () => {
   await withTempHome('wsr-outbox-dry-', async (ws) => {

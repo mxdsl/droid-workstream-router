@@ -535,30 +535,36 @@ export async function removeMessageFile(filePath, dir, deps, consumed) {
 
 const ABORT_SWEEP = Symbol('ABORT_SWEEP');
 
+// The real path of a regular file past the limit directly in its real folder, otherwise null.
+async function expiredFile(subDir, realSub, name, cutoff, deps) {
+  const pm = pathMod(deps.platform), full = pm.join(subDir, name);
+  const st = await deps.fs.lstat(full);
+  if (!st.isFile() || st.isSymbolicLink() || !(st.mtimeMs < cutoff)) return null;
+  const realFile = await deps.fs.realpath(full);
+  return normReal(pm.dirname(realFile), deps.platform) === normReal(realSub, deps.platform) ? realFile : null;
+}
+
 async function sweepSubdir(dir, sub, deps, { allow = null, probe = false } = {}) {
   try {
     const safe = await checkSubdirSafe(dir, sub, deps);
     if (!safe.ok) return 0;
-    const pm = pathMod(deps.platform);
-    const subDir = pm.join(dir, sub);
-    const normSub = normReal(safe.realSub, deps.platform);
+    const subDir = pathMod(deps.platform).join(dir, sub);
     const cutoff = deps.now().getTime() - RETENTION_MS;
-    const names = await deps.fs.readdir(subDir);
     let removed = 0;
-    for (const name of names) {
-      const full = pm.join(subDir, name);
+    for (const name of await deps.fs.readdir(subDir)) {
       try {
-        const st = await deps.fs.lstat(full);
-        if (!st.isFile() || st.isSymbolicLink() || !(st.mtimeMs < cutoff)) continue;
-        const realFile = await deps.fs.realpath(full);
-        const normFile = normReal(realFile, deps.platform);
-        if (normReal(pm.dirname(realFile), deps.platform) !== normSub) continue;
+        const found = await expiredFile(subDir, safe.realSub, name, cutoff, deps);
+        if (!found) continue;
         if (allow) {
-          const verdict = await allow({ name, realFile, normFile });
+          const verdict = await allow({ name, realFile: found });
           if (verdict === ABORT_SWEEP) break;
           if (!verdict) continue;
         }
         if (probe) return 1;
+        // The rule above reads other files, so look at the folder and the file once more.
+        const now = await checkSubdirSafe(dir, sub, deps);
+        const realFile = now.ok ? await expiredFile(subDir, now.realSub, name, cutoff, deps) : null;
+        if (!realFile) continue;
         await deps.fs.unlink(realFile);
         removed += 1;
       } catch {}
@@ -568,6 +574,8 @@ async function sweepSubdir(dir, sub, deps, { allow = null, probe = false } = {})
     return 0;
   }
 }
+
+const END_STATE_RE = /^(CONFIRMED|REDIRECTED|PROVEN_IN_HISTORY|UNVERIFIABLE|FAILED\([A-Z0-9_:-]+\))$/;
 
 async function readProtectedOutboxIds(dir, deps) {
   const ids = new Set();
@@ -594,7 +602,7 @@ export async function sweepMessages(dir, deps, { keepFile = null, probe = false 
   }
   return sweepSubdir(dir, 'messages', deps, {
     probe,
-    allow: keepReal ? ({ normFile }) => normFile !== keepReal : null,
+    allow: keepReal ? ({ realFile }) => normReal(realFile, deps.platform) !== keepReal : null,
   });
 }
 
@@ -604,16 +612,14 @@ async function sweepOutbox(dir, deps, { probe = false } = {}) {
     probe,
     allow: async ({ name, realFile }) => {
       if (!isOutboxFile(name)) return false;
-      const data = JSON.parse(await deps.fs.readFile(realFile, 'utf8'));
-      if (!isPlainObject(data) || data.formatVersion !== FORMAT_VERSION) return false;
-      const id = name.slice(0, -5);
-      if (!eqId(data.eventId, id) || typeof data.endState !== 'string' || !data.endState || data.reportPending) {
-        return false;
-      }
       if (protectedIds === undefined) {
         try { protectedIds = await readProtectedOutboxIds(dir, deps); } catch { return ABORT_SWEEP; }
       }
-      return !protectedIds.has(id.toLowerCase());
+      const id = name.slice(0, -5);
+      if (protectedIds.has(id.toLowerCase())) return false;
+      const data = JSON.parse(await deps.fs.readFile(realFile, 'utf8'));
+      return isPlainObject(data) && data.formatVersion === FORMAT_VERSION && eqId(data.eventId, id)
+        && data.state === 'DONE' && END_STATE_RE.test(data.endState) && !data.reportPending;
     },
   });
 }
